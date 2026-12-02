@@ -340,7 +340,8 @@ back nothing and reported that its shadow pull had failed."
           (let ((orgist--snapshot-delta-file file)
                 (orgist--snapshot-base (make-hash-table :test 'equal))
                 (orgist-snapshots table))
-            (orgist--write-snapshot-delta)
+            (orgist--write-snapshot-delta
+             (orgist--snapshot-delta orgist--snapshot-base orgist-snapshots))
             (should (= (length (orgist--read-snapshot-delta file)) 5000))))
       (delete-directory dir t))))
 

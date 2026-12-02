@@ -117,6 +117,121 @@
       (should (equal (split-string (org-sync-safety--git history '("ls-files")) "\n" t)
                      '("A.org" "B.org" "state.el"))))))
 
+;;; Records without a process
+;;
+;; A sync records the files before and after each cycle, and most
+;; cycles change nothing.  Each record ran git three times, about 50 ms
+;; each from a large Emacs, every 5 minutes (measured 2026-11-25).  A
+;; record now compares each file's size, times and inode with those of
+;; the last record first, and starts git only when one differs.
+
+(defun org-sync-safety-test--processes (fn)
+  "Call FN; return (PROCESSES . VALUE), PROCESSES the number it started."
+  (let ((count 0)
+        (call (symbol-function 'call-process)))
+    (cl-letf (((symbol-function 'call-process)
+               (lambda (&rest args) (cl-incf count) (apply call args))))
+      (let ((value (funcall fn)))
+        (cons count value)))))
+
+(defun org-sync-safety-test--age (root file)
+  "Set FILE's modification time 100 seconds back."
+  (set-file-times (expand-file-name file root) (time-subtract nil 100)))
+
+(ert-deftest org-sync-safety/unchanged-files-start-no-process ()
+  "A record finding no file changed since the last one starts no git."
+  (skip-unless (executable-find org-sync-safety-git-program))
+  (org-sync-safety-test--with-root
+    (let ((history (org-sync-safety-test--history root 'git))
+          (org-sync-safety-timestamp-resolution 0))
+      (should (org-sync-safety-history-commit history "First"))
+      (should (equal (org-sync-safety-test--processes
+                      (lambda () (org-sync-safety-history-commit history "Again")))
+                     '(0)))
+      ;; A file outside the recorded paths is not a change.
+      (org-sync-safety-test--write root "notes.txt" "still not recorded\n")
+      (should (equal (org-sync-safety-test--processes
+                      (lambda () (org-sync-safety-history-commit history "Notes")))
+                     '(0)))
+      (should (length= (org-sync-safety-history-log history) 1)))))
+
+(ert-deftest org-sync-safety/each-change-is-recorded ()
+  "An edit, a rewrite of the same size, a new file and a deleted file each make a record."
+  (skip-unless (executable-find org-sync-safety-git-program))
+  (org-sync-safety-test--with-root
+    (let ((history (org-sync-safety-test--history root 'git))
+          (org-sync-safety-timestamp-resolution 0))
+      (org-sync-safety-test--age root "state.el")
+      (should (org-sync-safety-history-commit history "First"))
+      (org-sync-safety-test--write root "A.org" "* TODO Edited\n")
+      (should (org-sync-safety-history-commit history "Edited A"))
+      (org-sync-safety-test--write root "state.el" "(STATE)\n")
+      (should (org-sync-safety-history-commit history "Rewrote state"))
+      (org-sync-safety-test--write root "C.org" "* TODO C\n")
+      (should (org-sync-safety-history-commit history "Added C"))
+      (delete-file (expand-file-name "B.org" root))
+      (should (org-sync-safety-history-commit history "Deleted B"))
+      (should (equal (mapcar #'caddr (org-sync-safety-history-log history))
+                     '("Deleted B" "Added C" "Rewrote state" "Edited A" "First"))))))
+
+(ert-deftest org-sync-safety/fresh-files-run-git-again ()
+  "A file written within the timestamp resolution of a record is checked by git next time.
+A coarse file system could give a second write of the same size the
+same times."
+  (skip-unless (executable-find org-sync-safety-git-program))
+  (org-sync-safety-test--with-root
+    (let ((history (org-sync-safety-test--history root 'git))
+          (org-sync-safety-timestamp-resolution 60))
+      (should (org-sync-safety-history-commit history "First"))
+      (let ((again (org-sync-safety-test--processes
+                    (lambda () (org-sync-safety-history-commit history "Again")))))
+        (should (> (car again) 0))
+        (should-not (cdr again))))))
+
+(ert-deftest org-sync-safety/missing-records-run-git-again ()
+  "A record whose repository was removed recreates it."
+  (skip-unless (executable-find org-sync-safety-git-program))
+  (org-sync-safety-test--with-root
+    (let ((history (org-sync-safety-test--history root 'git))
+          (org-sync-safety-timestamp-resolution 0))
+      (should (org-sync-safety-history-commit history "First"))
+      (delete-directory (org-sync-safety-history-directory history) t)
+      (should (org-sync-safety-history-commit history "Recreated"))
+      (should (equal (mapcar #'caddr (org-sync-safety-history-log history)) '("Recreated"))))))
+
+(defun org-sync-safety-test--quiet-files (backend)
+  "Check on BACKEND that a change to a quiet file alone makes no record."
+  (org-sync-safety-test--with-root
+    (let ((history (org-sync-safety-test--history root backend))
+          (org-sync-safety-timestamp-resolution 0)
+          (quiet '("state.el")))
+      (should (org-sync-safety-history-commit history "First" nil quiet))
+      (org-sync-safety-test--write root "state.el" "(cursor 2)\n")
+      ;; Known state: no process.
+      (should (equal (org-sync-safety-test--processes
+                      (lambda () (org-sync-safety-history-commit history "Cursor" nil quiet)))
+                     '(0)))
+      ;; Unknown state, as after a restart: the backend runs, and records nothing.
+      (clrhash org-sync-safety--recorded-states)
+      (should-not (org-sync-safety-history-commit history "Cursor again" nil quiet))
+      (should (length= (org-sync-safety-history-log history) 1))
+      (when (eq backend 'copies) (sleep-for 1.1)) ; distinct stamps
+      ;; The next change to another file records the quiet file too.
+      (org-sync-safety-test--write root "A.org" "* TODO Edited\n")
+      (let ((second (org-sync-safety-history-commit history "Edited A" nil quiet)))
+        (should second)
+        (should (equal (org-sync-safety-history-file-at history second "state.el")
+                       "(cursor 2)\n"))))))
+
+(ert-deftest org-sync-safety/git-quiet-files-alone-make-no-record ()
+  "With git, a change to a quiet file alone makes no record."
+  (skip-unless (executable-find org-sync-safety-git-program))
+  (org-sync-safety-test--quiet-files 'git))
+
+(ert-deftest org-sync-safety/copies-quiet-files-alone-make-no-record ()
+  "Without git, a change to a quiet file alone makes no copy."
+  (org-sync-safety-test--quiet-files 'copies))
+
 (ert-deftest org-sync-safety/copies-retention ()
   "Old copies thin out to one a day, then disappear; the newest always stays."
   (org-sync-safety-test--with-root

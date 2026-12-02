@@ -31,7 +31,9 @@
 ;;   from any repository the user keeps, records the files before and
 ;;   after every sync cycle.  Its log answers what a given sync did,
 ;;   and any version can be restored.  Without git, content-addressed
-;;   copies take its place.
+;;   copies take its place.  When no file changed size, times or
+;;   inode since the last record, a new record starts no git process
+;;   and copies nothing.
 ;; - Journal: an Org file receives every piece of text a sync removes,
 ;;   verbatim, with what removed it and why.
 ;; - Trash: files a sync removes are moved aside instead of deleted.
@@ -67,6 +69,15 @@ When it cannot be found, history falls back to content-addressed copies."
 Older copies are deleted."
   :group 'org-sync-safety
   :type 'integer)
+
+(defcustom org-sync-safety-timestamp-resolution 2
+  "Seconds within which the file system may give two writes the same time.
+A record skips its backend when no file changed size, times or inode
+since the last one.  A file written within this many seconds of that
+record could change again without changing its times, so the next
+record runs the backend anyway.  2 covers FAT and SMB shares."
+  :group 'org-sync-safety
+  :type 'number)
 
 (define-error 'org-sync-safety-violation "Sync safety violation")
 
@@ -122,12 +133,6 @@ carrying git's standard error when git exits non-zero."
             (buffer-string)))
       (delete-file stderr))))
 
-(defun org-sync-safety--git-ok-p (history &rest args)
-  "Run git with ARGS on HISTORY and return non-nil when it exits 0."
-  (condition-case nil
-      (progn (org-sync-safety--git history args) t)
-    (error nil)))
-
 (defun org-sync-safety--git-ensure (history)
   "Create HISTORY's repository when missing and keep its configuration.
 The repository is isolated from the user's git setup: no signing, no
@@ -171,22 +176,97 @@ exclude file restricts it to the recorded paths."
                                        (file-expand-wildcards pattern))))
           #'string<)))
 
-(defun org-sync-safety-history-commit (history subject &optional body)
-  "Record the current content of HISTORY's files.
-SUBJECT and BODY describe the change.  Returns the new revision, or
-nil when nothing changed since the last record."
+(defvar org-sync-safety--recorded-states (make-hash-table :test 'equal)
+  "The state of each history's files when its backend last ran.
+Keyed by `org-sync-safety--state-key'; each value is what
+`org-sync-safety--state' returned just before.  It lives in memory
+only, so the first record after a restart runs the backend.")
+
+(defun org-sync-safety--state-key (history)
+  "Return the key of HISTORY in `org-sync-safety--recorded-states'."
+  (list (org-sync-safety-history-root history)
+        (org-sync-safety-history-directory history)
+        (org-sync-safety-history-paths history)))
+
+(defun org-sync-safety--state (history)
+  "Return the state of HISTORY's files on disk, without reading them.
+A list of (FILE SIZE MTIME CTIME INODE), FILE relative to the root."
+  (let ((root (org-sync-safety-history-root history)))
+    (seq-keep (lambda (file)
+                (when-let* ((attrs (file-attributes (expand-file-name file root))))
+                  (list file
+                        (file-attribute-size attrs)
+                        (file-attribute-modification-time attrs)
+                        (file-attribute-status-change-time attrs)
+                        (file-attribute-inode-number attrs))))
+              (org-sync-safety--matching-files history))))
+
+(defun org-sync-safety--storage-p (history)
+  "Return non-nil if HISTORY's records exist on disk."
   (pcase (org-sync-safety-history-backend history)
-    ('git
-     (org-sync-safety--git-ensure history)
-     (org-sync-safety--git history '("add" "--all" "--" "."))
-     (unless (org-sync-safety--git-ok-p history "diff" "--cached" "--quiet")
-       (org-sync-safety--git history
-                             (append (list "commit" "--quiet" "--no-verify"
-                                           "--allow-empty-message" "-m" subject)
-                                     (when (and body (not (string-empty-p body)))
-                                       (list "-m" body))))
-       (string-trim (org-sync-safety--git history '("rev-parse" "HEAD")))))
-    ('copies (org-sync-safety--copies-commit history subject body))))
+    ('git (file-exists-p (expand-file-name "HEAD" (org-sync-safety-history-directory history))))
+    ('copies (file-directory-p (org-sync-safety--copies-dir history)))))
+
+(defun org-sync-safety--changed-since-record (history state)
+  "Return the files whose STATE differs from when HISTORY's backend last ran.
+Return t when that is unknown: no state was kept, or the records are
+gone."
+  (let ((recorded (gethash (org-sync-safety--state-key history)
+                           org-sync-safety--recorded-states)))
+    (if (or (null recorded) (not (org-sync-safety--storage-p history)))
+        t
+      (delete-dups
+       (mapcar #'car (append (seq-remove (lambda (entry) (member entry recorded)) state)
+                             (seq-remove (lambda (entry) (assoc (car entry) state)) recorded)))))))
+
+(defun org-sync-safety--remember-state (history state)
+  "Keep STATE as HISTORY's files when its backend last ran.
+Nothing is kept when a file changed within the last
+`org-sync-safety-timestamp-resolution' seconds: a second write of the
+same size in the same tick would look like no change."
+  (let ((recent (time-subtract nil org-sync-safety-timestamp-resolution))
+        (key (org-sync-safety--state-key history)))
+    (if (seq-some (pcase-lambda (`(,_file ,_size ,mtime ,ctime))
+                    (or (time-less-p recent mtime) (time-less-p recent ctime)))
+                  state)
+        (remhash key org-sync-safety--recorded-states)
+      (puthash key state org-sync-safety--recorded-states))))
+
+(defun org-sync-safety-history-commit (history subject &optional body quiet)
+  "Record the current content of HISTORY's files.
+SUBJECT and BODY describe the change.  QUIET lists files, relative to
+the root, whose change alone makes no record, such as a sync cursor
+that moves on every cycle; they are recorded with the next change to
+another file.  Returns the new revision, or nil when nothing else
+changed since the last record.
+
+The backend does not run when no file but those in QUIET changed
+size, modification time, change time or inode since it last ran in
+this Emacs."
+  (let* ((state (org-sync-safety--state history))
+         (changed (org-sync-safety--changed-since-record history state)))
+    (unless (and (listp changed)
+                 (seq-every-p (lambda (file) (member file quiet)) changed))
+      (prog1 (pcase (org-sync-safety-history-backend history)
+               ('git (org-sync-safety--git-commit history subject body quiet))
+               ('copies (org-sync-safety--copies-commit history subject body quiet)))
+        (org-sync-safety--remember-state history state)))))
+
+(defun org-sync-safety--git-commit (history subject body quiet)
+  "Commit HISTORY's files unless only files in QUIET changed.
+SUBJECT and BODY are the message.  Returns the new revision or nil."
+  (org-sync-safety--git-ensure history)
+  (org-sync-safety--git history '("add" "--all" "--" "."))
+  (when (seq-some (lambda (file) (not (member file quiet)))
+                  (split-string (org-sync-safety--git
+                                 history '("diff" "--cached" "--name-only" "-z"))
+                                "\0" t))
+    (org-sync-safety--git history
+                          (append (list "commit" "--quiet" "--no-verify"
+                                        "--allow-empty-message" "-m" subject)
+                                  (when (and body (not (string-empty-p body)))
+                                    (list "-m" body))))
+    (string-trim (org-sync-safety--git history '("rev-parse" "HEAD")))))
 
 (defun org-sync-safety-history-log (history &optional file limit)
   "Return HISTORY's records, newest first, as (REVISION TIME SUBJECT).
@@ -282,25 +362,28 @@ undone.  Buffers visiting FILE are not touched; revert them."
     (when (file-directory-p dir)
       (directory-files dir t "\\`[0-9]\\{8\\}T[0-9]\\{6\\}-[0-9a-f]+\\'"))))
 
-(defun org-sync-safety--copies-commit (history subject body)
-  "Copy every changed file of HISTORY; return the record ID or nil."
+(defun org-sync-safety--copies-commit (history subject body &optional quiet)
+  "Copy every changed file of HISTORY; return the record ID or nil.
+Nothing is copied when only files in QUIET changed."
   (let* ((stamp (format-time-string "%Y%m%dT%H%M%S"))
          (root (org-sync-safety-history-root history))
-         (copied nil))
-    (dolist (file (org-sync-safety--matching-files history))
-      (let* ((sha (org-sync-safety--file-sha1 (expand-file-name file root)))
-             (latest (car (last (org-sync-safety--copies-of history file)))))
-        (unless (and latest (string-suffix-p (concat "-" sha) latest))
-          (let ((target (expand-file-name (format "%s/%s-%s" file stamp sha)
-                                          (org-sync-safety--copies-dir history))))
-            (make-directory (file-name-directory target) t)
-            (copy-file (expand-file-name file root) target t)
-            (push file copied)))))
-    (when copied
+         (changed
+          (seq-keep (lambda (file)
+                      (let ((sha (org-sync-safety--file-sha1 (expand-file-name file root)))
+                            (latest (car (last (org-sync-safety--copies-of history file)))))
+                        (unless (and latest (string-suffix-p (concat "-" sha) latest))
+                          (cons file sha))))
+                    (org-sync-safety--matching-files history))))
+    (when (seq-some (lambda (change) (not (member (car change) quiet))) changed)
+      (pcase-dolist (`(,file . ,sha) changed)
+        (let ((target (expand-file-name (format "%s/%s-%s" file stamp sha)
+                                        (org-sync-safety--copies-dir history))))
+          (make-directory (file-name-directory target) t)
+          (copy-file (expand-file-name file root) target t)))
       (let ((coding-system-for-write 'utf-8-unix)
             (log (expand-file-name "log.txt" (org-sync-safety--copies-dir history))))
         (write-region (format "%s\t%s\t%s\t%s\n" stamp
-                              (string-join (nreverse copied) ",")
+                              (string-join (mapcar #'car changed) ",")
                               (replace-regexp-in-string "[\t\n]" " " subject)
                               (replace-regexp-in-string "[\t\n]" " " (or body "")))
                       nil log t 'silent))

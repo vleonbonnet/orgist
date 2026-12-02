@@ -1054,107 +1054,110 @@ errors (curl SSL, timeout, HTTP 429/5xx) are retried up to
                           (buffer-string))
                       "*")))
     (orgist-remote
-      'sync
-      :data `(("sync_token" . ,sync-token)
-              ("resource_types" . ,orgist--sync-resource-types))
-      :parser 'json-read
-      :error (cl-function (lambda (&key (data nil) error-thrown symbol-status
-                                  response &allow-other-keys)
-                            (let* ((status-code (when response
-                                                  (request-response-status-code response)))
-                                   (transport (orgist--transport-error-p error-thrown))
-                                   (retryable (or transport
-                                                  (orgist--retryable-http-p status-code)
-                                                  (eql status-code 429)))
-                                   (detail (or (alist-get 'error data)
-                                               (and (consp error-thrown)
-                                                    (cdr error-thrown))
-                                               error-thrown)))
-                              (if (and retryable (< retries orgist-request-retry-max))
-                                  (let ((delay (if (eql status-code 429)
-                                                   (or (alist-get 'retry_after data) 5)
-                                                 (* 2 (1+ retries)))))
-                                    (orgist-log 'warn
-                                                "Sync error (%s), retrying in %ds (%d/%d): %S"
-                                                (if transport "transport" (format "HTTP %s" status-code))
-                                                delay (1+ retries) orgist-request-retry-max detail)
-                                    (orgist--flush-log-buffer)
-                                    (run-at-time delay nil #'orgist-pull (1+ retries)))
-                                (setq orgist-sync-mutex nil)
-                                (orgist-log 'warn "Sync API error: HTTP %s %s — %S"
-                                            (or status-code "?") (or symbol-status "?")
-                                            detail)
-                                (orgist--flush-log-buffer)
-                                (error "Sync API error: HTTP %s — %S"
-                                       (or status-code "?") detail)))))
-      :success (cl-function
-                (lambda (&key data &allow-other-keys)
-                  (condition-case err
-                  (let* ((sync-token (alist-get 'sync_token data))
-                         (projects (alist-get 'projects data))
-                         (sections (alist-get 'sections data))
-                         (items (alist-get 'items data))
-                         (filter-ids (orgist-resolve-project-filter projects)))
-                    ;; Store additional sync resources
-                    (orgist-store-user-profile data)
-                    (orgist-store-labels data)
-                    (orgist-store-reminders data)
-                    (orgist-store-collaborators data)
-                    (when-let* ((limits (alist-get 'user_plan_limits data)))
-                      (setq orgist-plan-limits limits))
-                    (orgist-apply-label-faces)
-                    (setq orgist--pull-counts
-                          (list (length projects) (length sections) (length items)))
-                    (orgist-log 'debug "Sync response: %d projects, %d sections, %d items"
-                                (length projects) (length sections) (length items))
-                    (when filter-ids
-                      (setq projects (seq-filter
-                                      (lambda (p) (member (alist-get 'id p) filter-ids))
-                                      projects))
-                      (setq sections (seq-filter
-                                      (lambda (s) (member (alist-get 'project_id s) filter-ids))
-                                      sections))
-                      (setq items (seq-filter
-                                   (lambda (i) (member (alist-get 'project_id i) filter-ids))
-                                   items))
-                      (orgist-log 'debug "Filtered to project(s) %s: %d projects, %d sections, %d items"
-                                  orgist-sync-project-filter
-                                  (length projects) (length sections) (length items)))
-                    (cond
-                     ((and orgist-sync-project-filter (not filter-ids))
-                      (orgist-log 'warn "Aborting sync: project filter '%s' matched nothing"
-                                  orgist-sync-project-filter)
-                      (setq orgist--pull-counts '(0 0 0))
-                      (orgist--finish-pull))
-                     (t
-                      (if (and (not noninteractive)
-                               (> (length items) orgist-async-chunk-size))
-                          ;; Large set in interactive mode: offload to subprocess.
-                          ;; Sync token is saved by the subprocess after
-                          ;; successful processing (not before).
-                          (orgist--subprocess-pull data)
-                        ;; Small set or batch mode: synchronous in-process.
-                        (let ((inhibit-redisplay t)
-                              (orgist--batch-save-pending (make-hash-table :test 'eq))
-                              (gc-cons-threshold (* 100 1024 1024))
-                              (gc-cons-percentage 0.6))
-                          (unless (equal orgist--pull-counts '(0 0 0))
-                            (orgist--history-checkpoint "Before pull: local state"))
-                          (orgist--apply-pull projects sections items)
-                          (orgist--flush-pending-saves)
-                          ;; Save sync token only after successful processing.
-                          ;; Don't save when filtering, as we skip other
-                          ;; projects' changes and would lose them.
-                          (unless orgist-sync-project-filter
-                            (orgist-save-sync-token sync-token))
-                          (orgist--finish-pull))))))
-                    (error
-                     (setq orgist-sync-mutex nil)
-                     (orgist-log 'warn "Error during sync processing: %s"
-                                 (error-message-string err))
-                     (orgist--flush-log-buffer)
-                     (message "Orgist: sync error — %s"
-                              (error-message-string err)))))))))
+     'sync
+     :data `(("sync_token" . ,sync-token)
+             ("resource_types" . ,orgist--sync-resource-types))
+     :parser 'json-read
+     :error (cl-function (lambda (&key (data nil) error-thrown symbol-status
+                                       response &allow-other-keys)
+                           (let* ((status-code (when response
+                                                 (request-response-status-code response)))
+                                  (transport (orgist--transport-error-p error-thrown))
+                                  (retryable (or transport
+                                                 (orgist--retryable-http-p status-code)
+                                                 (eql status-code 429)))
+                                  (detail (or (alist-get 'error data)
+                                              (and (consp error-thrown)
+                                                   (cdr error-thrown))
+                                              error-thrown)))
+                             (if (and retryable (< retries orgist-request-retry-max))
+                                 (let ((delay (if (eql status-code 429)
+                                                  (or (alist-get 'retry_after data) 5)
+                                                (* 2 (1+ retries)))))
+                                   (orgist-log 'warn
+                                               "Sync error (%s), retrying in %ds (%d/%d): %S"
+                                               (if transport "transport" (format "HTTP %s" status-code))
+                                               delay (1+ retries) orgist-request-retry-max detail)
+                                   (orgist--flush-log-buffer)
+                                   (run-at-time delay nil #'orgist-pull (1+ retries)))
+                               (setq orgist-sync-mutex nil)
+                               (orgist-log 'warn "Sync API error: HTTP %s %s — %S"
+                                           (or status-code "?") (or symbol-status "?")
+                                           detail)
+                               (orgist--flush-log-buffer)
+                               (error "Sync API error: HTTP %s — %S"
+                                      (or status-code "?") detail)))))
+     :success (cl-function
+               (lambda (&key data &allow-other-keys)
+                 (condition-case err
+                     (let* ((sync-token (alist-get 'sync_token data))
+                            (projects (alist-get 'projects data))
+                            (sections (alist-get 'sections data))
+                            (items (alist-get 'items data))
+                            (filter-ids (orgist-resolve-project-filter projects)))
+                       ;; Store additional sync resources
+                       (orgist-store-user-profile data)
+                       (orgist-store-labels data)
+                       (orgist-store-reminders data)
+                       (orgist-store-collaborators data)
+                       (when-let* ((limits (alist-get 'user_plan_limits data)))
+                         (setq orgist-plan-limits limits))
+                       (orgist-apply-label-faces)
+                       (setq orgist--pull-counts
+                             (list (length projects) (length sections) (length items)))
+                       (orgist-log 'debug "Sync response: %d projects, %d sections, %d items"
+                                   (length projects) (length sections) (length items))
+                       (when filter-ids
+                         (setq projects (seq-filter
+                                         (lambda (p) (member (alist-get 'id p) filter-ids))
+                                         projects))
+                         (setq sections (seq-filter
+                                         (lambda (s) (member (alist-get 'project_id s) filter-ids))
+                                         sections))
+                         (setq items (seq-filter
+                                      (lambda (i) (member (alist-get 'project_id i) filter-ids))
+                                      items))
+                         (orgist-log 'debug "Filtered to project(s) %s: %d projects, %d sections, %d items"
+                                     orgist-sync-project-filter
+                                     (length projects) (length sections) (length items)))
+                       (cond
+                        ((and orgist-sync-project-filter (not filter-ids))
+                         (orgist-log 'warn "Aborting sync: project filter '%s' matched nothing"
+                                     orgist-sync-project-filter)
+                         (setq orgist--pull-counts '(0 0 0))
+                         (orgist--finish-pull))
+                        (t
+                         (if (and (not noninteractive)
+                                  (length> items orgist-async-chunk-size))
+                             ;; Large set in interactive mode: offload to subprocess.
+                             ;; Sync token is saved by the subprocess after
+                             ;; successful processing (not before).
+                             (orgist--subprocess-pull data)
+                           ;; Small set or batch mode: synchronous in-process.
+                           ;; Raise the collection limits, never lower them:
+                           ;; with a large heap, a lower limit forces a
+                           ;; long collection into the pull.
+                           (let ((inhibit-redisplay t)
+                                 (orgist--batch-save-pending (make-hash-table :test 'eq))
+                                 (gc-cons-threshold (max gc-cons-threshold (* 100 1024 1024)))
+                                 (gc-cons-percentage (max gc-cons-percentage 0.6)))
+                             (unless (equal orgist--pull-counts '(0 0 0))
+                               (orgist--history-checkpoint "Before pull: local state"))
+                             (orgist--apply-pull projects sections items)
+                             (orgist--flush-pending-saves)
+                             ;; Save sync token only after successful processing.
+                             ;; Don't save when filtering, as we skip other
+                             ;; projects' changes and would lose them.
+                             (unless orgist-sync-project-filter
+                               (orgist-save-sync-token sync-token))
+                             (orgist--finish-pull))))))
+                   (error
+                    (setq orgist-sync-mutex nil)
+                    (orgist-log 'warn "Error during sync processing: %s"
+                                (error-message-string err))
+                    (orgist--flush-log-buffer)
+                    (message "Orgist: sync error — %s"
+                             (error-message-string err)))))))))
 
 
 (defun orgist--subprocess-locale-config ()
@@ -1979,11 +1982,13 @@ pull in a subprocess."
       (orgist--subprocess-comments-pull)))))
 
 (defun orgist-save-sync-token (sync-token)
-  "Save Todoist API sync_token to a file."
-  (unless (file-directory-p (file-name-directory orgist-sync-token-filename))
-    (make-directory (file-name-directory orgist-sync-token-filename) t))
-  (with-temp-file orgist-sync-token-filename
-    (insert sync-token)))
+  "Save Todoist API SYNC-TOKEN to a file, unless the file holds it already.
+Todoist returns the same token while nothing changes."
+  (unless (equal sync-token (orgist--file-text orgist-sync-token-filename))
+    (unless (file-directory-p (file-name-directory orgist-sync-token-filename))
+      (make-directory (file-name-directory orgist-sync-token-filename) t))
+    (with-temp-file orgist-sync-token-filename
+      (insert sync-token))))
 
 (defvar orgist--snapshot-count-on-disk)
 
@@ -2139,20 +2144,30 @@ A rollback reverses them.")
        (equal (file-name-directory (expand-file-name file))
               (file-name-as-directory (expand-file-name orgist-base-dir)))))
 
+(defun orgist--history-name (file)
+  "Return FILE's name in the history, or nil when it is outside `orgist-base-dir'."
+  (let ((file (expand-file-name file)))
+    (when (equal (file-name-directory file)
+                 (file-name-as-directory (expand-file-name orgist-base-dir)))
+      (file-name-nondirectory file))))
+
 (defun orgist--history-paths ()
   "Return the glob patterns of the files history records.
 The project files, plus each state file living in `orgist-base-dir'."
-  (let ((base (file-name-as-directory (expand-file-name orgist-base-dir))))
-    (cons "*.org"
-          (delq nil
-                (mapcar (lambda (file)
-                          (let ((file (expand-file-name file)))
-                            (when (equal (file-name-directory file) base)
-                              (file-name-nondirectory file))))
-                        (list orgist-snapshot-file orgist-sync-token-filename
-                              orgist-labels-file (orgist--stamps-path)
-                              (expand-file-name "completed-retry.json" orgist-base-dir)
-                              (expand-file-name "completed_pull_timestamp" orgist-base-dir)))))))
+  (cons "*.org"
+        (seq-keep #'orgist--history-name
+                  (list orgist-snapshot-file orgist-sync-token-filename
+                        orgist-labels-file (orgist--stamps-path)
+                        (orgist--completed-retry-file)
+                        (orgist--completed-pull-timestamp-file)))))
+
+(defun orgist--history-cursors ()
+  "Return the history names of the sync cursors.
+Each tells the next sync where to resume, and moves without any task
+changing: the completed-tasks cursor on every pull, the sync token
+about once an hour.  A change to them alone makes no record."
+  (seq-keep #'orgist--history-name
+            (list orgist-sync-token-filename (orgist--completed-pull-timestamp-file))))
 
 (defun orgist--history ()
   "Return the history of `orgist-base-dir', or nil when it is off."
@@ -2169,12 +2184,12 @@ The project files, plus each state file living in `orgist-base-dir'."
 
 (defun orgist--history-checkpoint (subject &optional body)
   "Record orgist's files in history with SUBJECT and BODY.
-Returns the revision, or nil when nothing changed or history is off.
-A failure is logged, never raised: history is one layer of several
-and must not stop a sync."
+Returns the revision, or nil when nothing but the sync cursors
+changed, or history is off.  A failure is logged, never raised:
+history is one layer of several and must not stop a sync."
   (when-let* ((history (orgist--history)))
     (condition-case err
-        (org-sync-safety-history-commit history subject body)
+        (org-sync-safety-history-commit history subject body (orgist--history-cursors))
       (error
        (orgist-log 'warn "History not recorded (%s): %s" subject
                    (error-message-string err))
@@ -2362,22 +2377,24 @@ which the pull has not written yet (saves are deferred)."
 Saves are deferred by the caller (`orgist--batch-save-pending').
 When the pull removes more than Todoist deleted, or anything fails,
 the buffers are rolled back and the error is signaled again, so the
-caller neither saves nor advances the sync token."
-  (let ((states (orgist--buffer-states))
-        (orgist--cycle-removals (make-hash-table :test 'equal))
-        (orgist--cycle-removed-files nil)
-        (orgist--cycle-file-moves nil)
-        (done nil))
-    (unwind-protect
-        (let ((before (orgist--inventory)))
-          (orgist-update-projects (orgist-sort-hierarchically projects))
-          (orgist-update-elements sections 'section)
-          (orgist-update-elements (orgist-sort-hierarchically items) 'item)
-          (orgist--check-cycle before (orgist--inventory))
-          (setq done t))
-      (unless done
-        (orgist-log 'error "Pull rolled back: the project files are as before this pull")
-        (orgist--rollback-buffers states)))))
+caller neither saves nor advances the sync token.  A pull with
+nothing to apply cannot change the buffers and returns at once."
+  (unless (and (seq-empty-p projects) (seq-empty-p sections) (seq-empty-p items))
+    (let ((states (orgist--buffer-states))
+          (orgist--cycle-removals (make-hash-table :test 'equal))
+          (orgist--cycle-removed-files nil)
+          (orgist--cycle-file-moves nil)
+          (done nil))
+      (unwind-protect
+          (let ((before (orgist--inventory)))
+            (orgist-update-projects (orgist-sort-hierarchically projects))
+            (orgist-update-elements sections 'section)
+            (orgist-update-elements (orgist-sort-hierarchically items) 'item)
+            (orgist--check-cycle before (orgist--inventory))
+            (setq done t))
+        (unless done
+          (orgist-log 'error "Pull rolled back: the project files are as before this pull")
+          (orgist--rollback-buffers states))))))
 
 ;;;; History and journal commands
 
@@ -5521,47 +5538,55 @@ from this value, saving is refused to prevent data loss.")
   "Persist `orgist-snapshots' to `orgist-snapshot-file'.
 Refuses to save if the entry count dropped by more than half
 compared to the last known on-disk count (guards against saving
-a partially-loaded hash that would overwrite good data)."
+a partially-loaded hash that would overwrite good data).
+In a subprocess, the changes since its start also go to the delta
+file, and the snapshot file is left alone when there are none."
   (when orgist-snapshots
-    (let ((new-count (hash-table-count orgist-snapshots))
-          (dir (file-name-directory orgist-snapshot-file)))
-      ;; When on-disk count is unknown (fresh session or package reload),
-      ;; peek at the existing file to establish the baseline.  This
-      ;; prevents a small in-memory hash from clobbering a large file.
-      (when (and (not orgist--snapshot-count-on-disk)
-                 (file-exists-p orgist-snapshot-file))
-        (setq orgist--snapshot-count-on-disk
-              (with-temp-buffer
-                (insert-file-contents orgist-snapshot-file)
-                (goto-char (point-min))
-                (forward-line 1)
-                (let ((entries (ignore-errors (read (current-buffer)))))
-                  (length (or entries '()))))))
-      (if (and orgist--snapshot-count-on-disk
-               (> orgist--snapshot-count-on-disk 20)
-               (< new-count (/ orgist--snapshot-count-on-disk 2)))
-          ;; Safety: refuse to save a drastically smaller set.
-          (orgist-log 'warn
-                      "Snapshot save BLOCKED: count dropped from %d to %d (would lose data). Run M-x orgist-rebuild-snapshots to fix."
-                      orgist--snapshot-count-on-disk new-count)
-        (unless (file-directory-p dir)
-          (make-directory dir t))
-        (with-temp-file orgist-snapshot-file
-          (insert ";; orgist snapshots -- do not edit\n")
-          (let ((entries '())
-                (print-length nil)
-                (print-level nil))
-            (maphash (lambda (id plist)
-                       (push (cons id plist) entries))
-                     orgist-snapshots)
-            (prin1 entries (current-buffer))
-            (insert "\n")))
-        (setq orgist--snapshot-count-on-disk new-count)
-        (orgist-log 'debug "Saved %d snapshots to %s"
-                    new-count orgist-snapshot-file))
+    (let* ((new-count (hash-table-count orgist-snapshots))
+           (dir (file-name-directory orgist-snapshot-file))
+           (delta (when orgist--snapshot-delta-file
+                    (orgist--snapshot-delta (or orgist--snapshot-base
+                                                (make-hash-table :test 'equal))
+                                            orgist-snapshots))))
+      (unless (and orgist--snapshot-delta-file (null delta)
+                   (file-exists-p orgist-snapshot-file))
+        ;; When on-disk count is unknown (fresh session or package reload),
+        ;; peek at the existing file to establish the baseline.  This
+        ;; prevents a small in-memory hash from clobbering a large file.
+        (when (and (not orgist--snapshot-count-on-disk)
+                   (file-exists-p orgist-snapshot-file))
+          (setq orgist--snapshot-count-on-disk
+                (with-temp-buffer
+                  (insert-file-contents orgist-snapshot-file)
+                  (goto-char (point-min))
+                  (forward-line 1)
+                  (let ((entries (ignore-errors (read (current-buffer)))))
+                    (length (or entries '()))))))
+        (if (and orgist--snapshot-count-on-disk
+                 (> orgist--snapshot-count-on-disk 20)
+                 (< new-count (/ orgist--snapshot-count-on-disk 2)))
+            ;; Safety: refuse to save a drastically smaller set.
+            (orgist-log 'warn
+                        "Snapshot save BLOCKED: count dropped from %d to %d (would lose data). Run M-x orgist-rebuild-snapshots to fix."
+                        orgist--snapshot-count-on-disk new-count)
+          (unless (file-directory-p dir)
+            (make-directory dir t))
+          (with-temp-file orgist-snapshot-file
+            (insert ";; orgist snapshots -- do not edit\n")
+            (let ((entries '())
+                  (print-length nil)
+                  (print-level nil))
+              (maphash (lambda (id plist)
+                         (push (cons id plist) entries))
+                       orgist-snapshots)
+              (prin1 entries (current-buffer))
+              (insert "\n")))
+          (setq orgist--snapshot-count-on-disk new-count)
+          (orgist-log 'debug "Saved %d snapshots to %s"
+                      new-count orgist-snapshot-file)))
       ;; In a subprocess, also hand the changes back to the parent.
       (when orgist--snapshot-delta-file
-        (orgist--write-snapshot-delta)))))
+        (orgist--write-snapshot-delta delta)))))
 
 ;; A subprocess works on the snapshots it loaded at its start, while the
 ;; parent may change its own (a write-back during the run).  Reloading
@@ -5603,12 +5628,9 @@ for an entry CURRENT lacks."
              base)
     delta))
 
-(defun orgist--write-snapshot-delta ()
-  "Write the changes since `orgist--snapshot-base' to the delta file."
-  (let ((delta (orgist--snapshot-delta (or orgist--snapshot-base
-                                           (make-hash-table :test 'equal))
-                                       orgist-snapshots))
-        (print-length nil)
+(defun orgist--write-snapshot-delta (delta)
+  "Write DELTA, the changes since `orgist--snapshot-base', to the delta file."
+  (let ((print-length nil)
         (print-level nil)
         (coding-system-for-write 'utf-8-unix))
     (with-temp-file orgist--snapshot-delta-file
