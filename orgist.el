@@ -383,6 +383,9 @@ trigger a flood of spurious item_reorder write-backs.")
   "Path to a temporary Lua filter for pandoc Unicode preservation.
 Created lazily by `orgist--pandoc-lua-filter'.")
 
+(defvar orgist--pandoc-lua-filter-written nil
+  "The filter source last written to `orgist--pandoc-lua-filter'.")
+
 (defun orgist--save-buffer ()
   "Save current buffer, or defer if batch mode is active."
   (if orgist--batch-save-pending
@@ -5080,6 +5083,37 @@ Returns the appropriate priority character based on org-priority settings."
     (unless orgist-treat-priority-4-as-none org-priority-lowest))
    (t (+ org-priority-highest (- 4 todoist-priority)))))
 
+(defconst orgist--pandoc-lua-filter-source
+  (concat
+   "function Str(el)\n"
+   "  local s = el.text\n"
+   "  if not (s:find(\"\\u{2013}\") or s:find(\"\\u{2014}\")\n"
+   "       or s:find(\"\\u{2026}\") or s:find(\"\\u{2019}\")\n"
+   "       or s:find(\"\\u{00AD}\")) then\n"
+   "    return nil\n"
+   "  end\n"
+   "  s = s:gsub(\"\\u{2013}\", \"\\xe2\\x80\\x93\")\n"
+   "  s = s:gsub(\"\\u{2014}\", \"\\xe2\\x80\\x94\")\n"
+   "  s = s:gsub(\"\\u{2026}\", \"\\xe2\\x80\\xa6\")\n"
+   "  s = s:gsub(\"\\u{2019}\", \"\\xe2\\x80\\x99\")\n"
+   "  s = s:gsub(\"\\u{00AD}\", \"\\xc2\\xad\")\n"
+   "  return pandoc.RawInline(\"org\", s)\n"
+   "end\n"
+   "function Link(el)\n"
+   "  el.content = el.content:walk({Link = function(inner) return inner.content end})\n"
+   "  local target = el.target\n"
+   "  local scheme = target:match(\"^([%a][%w+.-]*):\")\n"
+   "  if scheme == \"attachment\" or scheme == \"file\"\n"
+   "     or (not scheme and target:sub(1, 1) ~= \"#\"\n"
+   "         and target:sub(1, 2) ~= \"//\") then\n"
+   "    el.target = target:gsub(\"%%(%x%x)\", function(hex)\n"
+   "      return string.char(tonumber(hex, 16))\n"
+   "    end)\n"
+   "  end\n"
+   "  return el\n"
+   "end\n")
+  "Lua filter source for pandoc on pull; see `orgist--pandoc-lua-filter'.")
+
 (defun orgist--pandoc-lua-filter ()
   "Return path to a Lua filter preserving Unicode and local Org links.
 Pandoc's org writer downgrades en-dash, em-dash, ellipsis, and
@@ -5088,40 +5122,47 @@ Unicode characters as raw org inlines instead.
 Markdown readers URL-encode local paths, but Org opens those paths
 literally.  Decode local link targets once when importing Markdown;
 leave web URLs and other link protocols unchanged.
-The file is created once and reused for the session."
+A link inside a link's text, as in [<https://a>](https://b), keeps
+only its text: Org has no nested links.
+The file is written once per source, so a reloaded orgist writes the
+current filter, and reused for the session."
   (unless (and orgist--pandoc-lua-filter
-               (file-exists-p orgist--pandoc-lua-filter))
+               (file-exists-p orgist--pandoc-lua-filter)
+               (equal orgist--pandoc-lua-filter-written orgist--pandoc-lua-filter-source))
     (setq orgist--pandoc-lua-filter
           (make-temp-file "orgist-pandoc-" nil ".lua"))
     (with-temp-file orgist--pandoc-lua-filter
-      (insert
-       "function Str(el)\n"
-       "  local s = el.text\n"
-       "  if not (s:find(\"\\u{2013}\") or s:find(\"\\u{2014}\")\n"
-       "       or s:find(\"\\u{2026}\") or s:find(\"\\u{2019}\")\n"
-       "       or s:find(\"\\u{00AD}\")) then\n"
-       "    return nil\n"
-       "  end\n"
-       "  s = s:gsub(\"\\u{2013}\", \"\\xe2\\x80\\x93\")\n"
-       "  s = s:gsub(\"\\u{2014}\", \"\\xe2\\x80\\x94\")\n"
-       "  s = s:gsub(\"\\u{2026}\", \"\\xe2\\x80\\xa6\")\n"
-       "  s = s:gsub(\"\\u{2019}\", \"\\xe2\\x80\\x99\")\n"
-       "  s = s:gsub(\"\\u{00AD}\", \"\\xc2\\xad\")\n"
-       "  return pandoc.RawInline(\"org\", s)\n"
-       "end\n"
-       "function Link(el)\n"
-       "  local target = el.target\n"
-       "  local scheme = target:match(\"^([%a][%w+.-]*):\")\n"
-       "  if scheme == \"attachment\" or scheme == \"file\"\n"
-       "     or (not scheme and target:sub(1, 1) ~= \"#\"\n"
-       "         and target:sub(1, 2) ~= \"//\") then\n"
-       "    el.target = target:gsub(\"%%(%x%x)\", function(hex)\n"
-       "      return string.char(tonumber(hex, 16))\n"
-       "    end)\n"
-       "    return el\n"
-       "  end\n"
-       "end\n")))
+      (insert orgist--pandoc-lua-filter-source))
+    (setq orgist--pandoc-lua-filter-written orgist--pandoc-lua-filter-source))
   orgist--pandoc-lua-filter)
+
+(defconst orgist--pandoc-markdown-reader
+  "gfm-autolink_bare_uris-emoji-tex_math_dollars-tex_math_gfm-yaml_metadata_block-alerts"
+  "Pandoc reader for Todoist's Markdown, on pull.
+GitHub Markdown is what the push writes, and it parses Todoist's text
+as Todoist shows it: a list may follow a paragraph line directly.  It
+has no smart punctuation, so quotes, dashes and dots pass unchanged.
+The extensions removed would rewrite text Todoist shows as typed: a
+bare URL into a link, a :shortcode: into an emoji, $...$ into math, a
+leading --- block into metadata, and > [!NOTE] into an alert.")
+
+(defconst orgist--pandoc-org-options "#+OPTIONS: H:20 -:nil ^:nil\n"
+  "Export options heading the Org text the push converts to Markdown.
+H:20 keeps every description sub-heading a heading: Org's default
+export depth, H:3, turns deeper ones into paragraphs.  -:nil keeps --
+and ... as typed, not dashes and dots.  ^:nil keeps a_b and a^b as
+typed, not subscripts and superscripts.")
+
+(defun orgist--markdown-bracket-spaced-targets (markdown)
+  "Return MARKDOWN with each link target holding spaces in angle brackets.
+Todoist keeps a target such as attachment:Photo 2026.jpg as typed.
+GitHub Markdown reads a target with spaces only between < and >, and
+would leave such a link as plain text."
+  (let ((char "[^]()<>\n\"' \t]")
+        (any "[^]()<>\n\"']"))
+    (replace-regexp-in-string
+     (concat "\\(\\[[^]\n]*\\]( *\\)\\(" char any "* " any "*" char "\\)\\( *)\\)")
+     "\\1<\\2>\\3" markdown t)))
 
 (defun orgist-convert-description (description level)
   "Convert markdown description to org-mode format using pandoc if available.
@@ -5129,17 +5170,16 @@ Falls back to original description if pandoc is not available.
 Uses `call-process-region' instead of `shell-command-on-region'
 so that `exec-path' is respected (the shell may have a different PATH).
 Adjusts heading levels to be relative to current org heading.
-Pandoc's smart punctuation is off: Todoist's quotes, dashes and dots
-reach Org as Todoist holds them, as the push sends Org's back, so a
-pulled description equals the same text typed in Org."
+Reads with `orgist--pandoc-markdown-reader', the reverse of the push,
+so a pulled description equals the same text typed in Org."
   (if (executable-find "pandoc")
       (with-temp-buffer
-        (insert description)
+        (insert (orgist--markdown-bracket-spaced-targets description))
         (let* ((lua-filter (orgist--pandoc-lua-filter))
                (exit-code
                 (call-process-region (point-min) (point-max)
                                      "pandoc" t t nil
-                                     "-f" "markdown-smart" "-t" "org"
+                                     "-f" orgist--pandoc-markdown-reader "-t" "org"
                                      "--wrap=none"
                                      (concat "--lua-filter=" lua-filter))))
           (if (zerop exit-code)
@@ -5153,8 +5193,8 @@ pulled description equals the same text typed in Org."
 (defun orgist-convert-content (content)
   "Convert markdown CONTENT (task title) to org-mode format.
 Uses pandoc with --wrap=none and collapses the result to a single line.
-Skips pandoc when no markdown characters are present.  Punctuation
-passes unchanged, as in `orgist-convert-description'."
+Skips pandoc when no markdown characters are present.  Reads with
+`orgist--pandoc-markdown-reader', as `orgist-convert-description'."
   (if (or (null content) (string-empty-p content)
           (not (string-match-p "[*`~]\\|\\[.*\\](" content))
           (not (executable-find "pandoc")))
@@ -5162,11 +5202,11 @@ passes unchanged, as in `orgist-convert-description'."
     (let* ((lua-filter (orgist--pandoc-lua-filter))
            (result
             (with-temp-buffer
-              (insert content)
+              (insert (orgist--markdown-bracket-spaced-targets content))
               (let ((exit-code
                      (call-process-region (point-min) (point-max)
                                           "pandoc" t t nil
-                                          "-f" "markdown-smart" "-t" "org"
+                                          "-f" orgist--pandoc-markdown-reader "-t" "org"
                                           "--wrap=none"
                                           (concat "--lua-filter=" lua-filter))))
                 (if (zerop exit-code)
@@ -5182,16 +5222,15 @@ passes unchanged, as in `orgist-convert-description'."
 (defun orgist-convert-content-to-markdown (content)
   "Convert org-mode CONTENT (task title) back to markdown for Todoist.
 Uses pandoc with -f org -t gfm --wrap=none and collapses to a single line.
-Skips pandoc when no org markup characters are present.  Punctuation
-passes unchanged, as in `orgist-convert-description-to-markdown'."
+Skips pandoc when no org markup characters are present.  Text passes
+as typed, under `orgist--pandoc-org-options'."
   (if (or (null content) (string-empty-p content)
           (not (string-match-p "[*=~+]\\|\\[\\[" content))
           (not (executable-find "pandoc")))
       content
     (let ((result
            (with-temp-buffer
-             ;; Org's special strings would turn -- and ... into dashes and dots.
-             (insert "#+OPTIONS: -:nil\n" content)
+             (insert orgist--pandoc-org-options content)
              (let ((exit-code
                     (call-process-region (point-min) (point-max)
                                          "pandoc" t t nil
@@ -5220,8 +5259,8 @@ Handles [[url][desc]] → [desc](url) and [[url]] → url."
   "Convert org-mode DESCRIPTION back to markdown for Todoist.
 Uses pandoc with -f org -t gfm --wrap=none when available.
 Falls back to simple org-link conversion when pandoc is absent.
-Org's special strings are off: -- and ... reach Todoist as typed,
-not as dashes and dots, as the pull keeps Todoist's punctuation."
+Text passes as typed, under `orgist--pandoc-org-options', as the pull
+keeps Todoist's text."
   (if (or (null description) (string-empty-p description)
           (not (string-match-p "[*=~+/]\\|\\[\\[" description)))
       description
@@ -5230,10 +5269,7 @@ not as dashes and dots, as the pull keeps Todoist's punctuation."
         (orgist--org-links-to-markdown description)
       (let ((result
              (with-temp-buffer
-               ;; Pandoc's org reader applies Org's default export depth
-               ;; (H:3) and turns deeper headlines into paragraphs; keep
-               ;; every description sub-heading a heading.
-               (insert "#+OPTIONS: H:20 -:nil\n" description)
+               (insert orgist--pandoc-org-options description)
                (let ((exit-code
                       (call-process-region (point-min) (point-max)
                                            "pandoc" t t nil

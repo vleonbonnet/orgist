@@ -32,6 +32,20 @@
       (should (equal (org-element-property :type link) (nth 1 spec)))
       (should (equal (org-element-property :path link) (nth 2 spec))))))
 
+(ert-deftest orgist-local-links/import-reads-targets-with-spaces ()
+  "Todoist keeps a target with spaces as typed; GitHub Markdown needs <>."
+  (skip-unless (executable-find "pandoc"))
+  (dolist (spec '(("attachment:Récapitulatif de pré demande 2026.pdf" "attachment" "Récapitulatif de pré demande 2026.pdf")
+                  ("../Gaia/Acte de naissance 2024.jpg" "file" "../Gaia/Acte de naissance 2024.jpg")))
+    (let* ((result (orgist-convert-description (format "- [Document](%s)" (car spec)) 2))
+           (link (orgist-test--first-link result)))
+      (should (equal (org-element-property :type link) (nth 1 spec)))
+      (should (equal (org-element-property :path link) (nth 2 spec)))))
+  ;; A title after the target is not part of it.
+  (let ((link (orgist-test--first-link
+               (orgist-convert-description "[Doc](https://example.com/a \"The title\")" 2))))
+    (should (equal (org-element-property :raw-link link) "https://example.com/a"))))
+
 (ert-deftest orgist-local-links/preserves-web-urls-and-other-protocols ()
   (skip-unless (executable-find "pandoc"))
   (dolist (target '("https://example.com/Photo%20name?a=x%26y"
