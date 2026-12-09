@@ -157,6 +157,8 @@ A task's description is its body text plus every heading under it that is not a 
 
 A pull leaves the body untouched when Todoist's description and absolute reminders are unchanged since the last sync, so those org-only parts survive unrelated remote edits such as a new due date.  When the description did change, the body is rebuilt from Todoist.  A Todoist task written under a description heading is moved up to be a direct child of its task rather than deleted with the description.  Sections have no description in Todoist: their body is never cleared.  Log notes Org writes in the body itself (=org-log-into-drawer= nil) are not description: a pull puts the description below them, and neither write-back nor a rebuilt description touches them.
 
+Titles, descriptions and comments keep their punctuation both ways.  Pandoc's smart punctuation is off on pull (=-f markdown-smart=), and Org's special strings are off on push (=#+OPTIONS: -:nil=): a straight quote, =--= or =...= stays as typed, and a curly quote, dash or ellipsis stays Unicode.  Text typed in Org and pushed therefore reads back from Todoist unchanged, and the review never shows its lines as changed.
+
 Snapshots from versions that stopped the description at the first child heading make tasks with sub-headings diff once.  The first write-back after upgrading fetches those tasks' descriptions from Todoist: where the local description is exactly what a pull produces, the snapshot is completed from Todoist and nothing is sent; only descriptions with local edits are pushed.
 
 ** Body Spacing

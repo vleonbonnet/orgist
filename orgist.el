@@ -5128,7 +5128,10 @@ The file is created once and reused for the session."
 Falls back to original description if pandoc is not available.
 Uses `call-process-region' instead of `shell-command-on-region'
 so that `exec-path' is respected (the shell may have a different PATH).
-Adjusts heading levels to be relative to current org heading."
+Adjusts heading levels to be relative to current org heading.
+Pandoc's smart punctuation is off: Todoist's quotes, dashes and dots
+reach Org as Todoist holds them, as the push sends Org's back, so a
+pulled description equals the same text typed in Org."
   (if (executable-find "pandoc")
       (with-temp-buffer
         (insert description)
@@ -5136,7 +5139,7 @@ Adjusts heading levels to be relative to current org heading."
                (exit-code
                 (call-process-region (point-min) (point-max)
                                      "pandoc" t t nil
-                                     "-f" "markdown" "-t" "org"
+                                     "-f" "markdown-smart" "-t" "org"
                                      "--wrap=none"
                                      (concat "--lua-filter=" lua-filter))))
           (if (zerop exit-code)
@@ -5150,7 +5153,8 @@ Adjusts heading levels to be relative to current org heading."
 (defun orgist-convert-content (content)
   "Convert markdown CONTENT (task title) to org-mode format.
 Uses pandoc with --wrap=none and collapses the result to a single line.
-Skips pandoc when no markdown characters are present."
+Skips pandoc when no markdown characters are present.  Punctuation
+passes unchanged, as in `orgist-convert-description'."
   (if (or (null content) (string-empty-p content)
           (not (string-match-p "[*`~]\\|\\[.*\\](" content))
           (not (executable-find "pandoc")))
@@ -5162,7 +5166,7 @@ Skips pandoc when no markdown characters are present."
               (let ((exit-code
                      (call-process-region (point-min) (point-max)
                                           "pandoc" t t nil
-                                          "-f" "markdown" "-t" "org"
+                                          "-f" "markdown-smart" "-t" "org"
                                           "--wrap=none"
                                           (concat "--lua-filter=" lua-filter))))
                 (if (zerop exit-code)
@@ -5178,14 +5182,16 @@ Skips pandoc when no markdown characters are present."
 (defun orgist-convert-content-to-markdown (content)
   "Convert org-mode CONTENT (task title) back to markdown for Todoist.
 Uses pandoc with -f org -t gfm --wrap=none and collapses to a single line.
-Skips pandoc when no org markup characters are present."
+Skips pandoc when no org markup characters are present.  Punctuation
+passes unchanged, as in `orgist-convert-description-to-markdown'."
   (if (or (null content) (string-empty-p content)
           (not (string-match-p "[*=~+]\\|\\[\\[" content))
           (not (executable-find "pandoc")))
       content
     (let ((result
            (with-temp-buffer
-             (insert content)
+             ;; Org's special strings would turn -- and ... into dashes and dots.
+             (insert "#+OPTIONS: -:nil\n" content)
              (let ((exit-code
                     (call-process-region (point-min) (point-max)
                                          "pandoc" t t nil
@@ -5213,7 +5219,9 @@ Handles [[url][desc]] → [desc](url) and [[url]] → url."
 (defun orgist-convert-description-to-markdown (description)
   "Convert org-mode DESCRIPTION back to markdown for Todoist.
 Uses pandoc with -f org -t gfm --wrap=none when available.
-Falls back to simple org-link conversion when pandoc is absent."
+Falls back to simple org-link conversion when pandoc is absent.
+Org's special strings are off: -- and ... reach Todoist as typed,
+not as dashes and dots, as the pull keeps Todoist's punctuation."
   (if (or (null description) (string-empty-p description)
           (not (string-match-p "[*=~+/]\\|\\[\\[" description)))
       description
@@ -5225,7 +5233,7 @@ Falls back to simple org-link conversion when pandoc is absent."
                ;; Pandoc's org reader applies Org's default export depth
                ;; (H:3) and turns deeper headlines into paragraphs; keep
                ;; every description sub-heading a heading.
-               (insert "#+OPTIONS: H:20\n" description)
+               (insert "#+OPTIONS: H:20 -:nil\n" description)
                (let ((exit-code
                       (call-process-region (point-min) (point-max)
                                            "pandoc" t t nil
