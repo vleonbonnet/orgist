@@ -41,10 +41,17 @@
            (link (orgist-test--first-link result)))
       (should (equal (org-element-property :type link) (nth 1 spec)))
       (should (equal (org-element-property :path link) (nth 2 spec)))))
+  ;; An elisp: target holds spaces, nested parentheses and quotes.
+  (let* ((target "elisp:(org-ql-search (org-agenda-files) '(and (priority = \"1\") (todo)) :sort 'date)")
+         (link (orgist-test--first-link
+                (orgist-convert-description (format "1.  [Review all p1](%s)\n    1.  Todoist: `p1`" target) 2))))
+    (should (equal (org-element-property :raw-link link) target)))
   ;; A title after the target is not part of it.
-  (let ((link (orgist-test--first-link
-               (orgist-convert-description "[Doc](https://example.com/a \"The title\")" 2))))
-    (should (equal (org-element-property :raw-link link) "https://example.com/a"))))
+  (dolist (md '("[Doc](https://example.com/a \"The title\")"
+                "[Doc](https://example.com/a 'The title')"
+                "[Doc](https://example.com/a (The title))"))
+    (let ((link (orgist-test--first-link (orgist-convert-description md 2))))
+      (should (equal (org-element-property :raw-link link) "https://example.com/a")))))
 
 (ert-deftest orgist-local-links/preserves-web-urls-and-other-protocols ()
   (skip-unless (executable-find "pandoc"))

@@ -5155,14 +5155,33 @@ typed, not subscripts and superscripts.")
 
 (defun orgist--markdown-bracket-spaced-targets (markdown)
   "Return MARKDOWN with each link target holding spaces in angle brackets.
-Todoist keeps a target such as attachment:Photo 2026.jpg as typed.
-GitHub Markdown reads a target with spaces only between < and >, and
-would leave such a link as plain text."
-  (let ((char "[^]()<>\n\"' \t]")
-        (any "[^]()<>\n\"']"))
-    (replace-regexp-in-string
-     (concat "\\(\\[[^]\n]*\\]( *\\)\\(" char any "* " any "*" char "\\)\\( *)\\)")
-     "\\1<\\2>\\3" markdown t)))
+Todoist keeps a target such as attachment:Photo 2026.jpg, or an elisp:
+link with spaces, parentheses and quotes, as typed.  GitHub Markdown
+reads a target with spaces only between < and >, and would leave such
+a link as plain text.  A target ends at the parenthesis closing the
+one after ]; one holding a link title, as in (url \"title\"), is left
+as it is, since the title is not part of the target."
+  (with-temp-buffer
+    (insert markdown)
+    (goto-char (point-min))
+    (while (search-forward "](" nil t)
+      (let ((start (point)) (depth 1) end)
+        (while (and (not end) (not (eobp)) (not (eq (char-after) ?\n)))
+          (pcase (char-after)
+            (?\( (cl-incf depth))
+            (?\) (when (zerop (cl-decf depth)) (setq end (point)))))
+          (unless end (forward-char 1)))
+        (when end
+          (let ((target (string-trim (buffer-substring start end))))
+            (when (and (string-match-p "[ \t]" target)
+                       (not (string-match-p "[<>]" target))
+                       (not (string-match-p
+                             "\\`[^ \t]+[ \t]+\\(?:\"[^\"]*\"\\|'[^']*'\\|([^()]*)\\)\\'"
+                             target)))
+              (delete-region start end)
+              (goto-char start)
+              (insert "<" target ">"))))))
+    (buffer-string)))
 
 (defun orgist-convert-description (description level)
   "Convert markdown description to org-mode format using pandoc if available.
