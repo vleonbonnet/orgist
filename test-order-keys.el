@@ -578,6 +578,23 @@ SNAPSHOT-ORDERS is an alist of (ID . INTEGER) for the snapshots.
         (should-not (file-exists-p (orgist--order-keys-marker-file)))
         (should (equal (plist-get (gethash "6aaa" orgist-snapshots) :order) 37))))))
 
+(ert-deftest orgist-order-keys/conversion-does-not-run-inside-itself ()
+  "A sync a timer starts while the conversion waits for Todoist does not convert again."
+  (let ((orgist-test--remote '(("6aaa" . "am") ("6bbb" . "an") ("6ccc" . "aq")))
+        (orgist-test--remote-fails nil)
+        (inner nil))
+    (orgist-test--with-legacy-project orgist-test--legacy-text
+        '(("6aaa" . 37) ("6old" . 38) ("6bbb" . 39) ("6ccc" . 40))
+      (cl-letf* ((fetch (symbol-function 'orgist--fetch-order-keys))
+                 ((symbol-function 'orgist--fetch-order-keys)
+                  (lambda ()
+                    (setq inner (list (orgist--ensure-order-keys) (orgist-diff-all-elements)))
+                    (funcall fetch))))
+        (should (orgist--ensure-order-keys)))
+      (should (equal inner '(nil nil)))
+      (should (equal (mapcar #'orgist-test--key '("Coralie" "Jeremy-Ann" "Holidays"))
+                     '("am" "an" "aq"))))))
+
 (ert-deftest orgist-order-keys/new-base-dir-needs-no-migration ()
   "Files that already hold keys only get the marker; Todoist is not asked."
   (orgist-test--with-project orgist-test--recurring

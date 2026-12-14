@@ -1281,16 +1281,22 @@ Files are searched as text, without visiting them."
                         (re-search-forward integer-order nil t))))
                   (orgist--project-files)))))
 
+(defvar orgist--order-keys-converting nil
+  "Non-nil while `orgist--ensure-order-keys' converts the files.")
+
 (defun orgist--ensure-order-keys ()
   "Return non-nil once the files and snapshots hold order keys.
 Files from before order keys are converted first (see
-`orgist--migrate-order-keys').  Returns nil when that fails; callers
+`orgist--migrate-order-keys').  Returns nil when that fails, or when
+a timer runs a sync while the conversion waits for Todoist; callers
 then leave the files alone, and the next sync tries again."
   (cond
    ((not (file-directory-p orgist-base-dir)) t)
    ((file-exists-p (orgist--order-keys-marker-file)) t)
-   ((or (not (orgist--legacy-orders-p))
-        (orgist--migrate-order-keys))
+   (orgist--order-keys-converting nil)
+   ((let ((orgist--order-keys-converting t))
+      (or (not (orgist--legacy-orders-p))
+          (orgist--migrate-order-keys)))
     (with-temp-file (orgist--order-keys-marker-file)
       (insert (format-time-string "%FT%T%z\n")))
     t)))
