@@ -98,7 +98,7 @@ run_ert() {
         echo "WARNING: pandoc not on PATH; Markdown conversion tests will be SKIPPED"
     fi
     for file in test-due-string.el test-region-guard.el test-sync-token.el \
-                                   test-id-cache.el test-body-spacing.el test-order-keys.el \
+                                   test-id-cache.el test-body-spacing.el test-order-keys.el test-order-sync.el \
                 test-confirm.el test-local-links.el test-punctuation.el \
                 test-markup-roundtrip.el test-element-identity.el \
                 test-description-subtree.el test-archived-subtree.el \

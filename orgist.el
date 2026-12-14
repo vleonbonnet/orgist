@@ -1015,10 +1015,15 @@ subtree."
   "Return the sibling groups of the current buffer.
 A group holds the headings under one parent that take part in
 sibling order (see `orgist--order-member-id'), tasks and sections
-apart.  Each member is (POS ID KEY), KEY its TODOIST-ORDER, and the
-members of a group come in buffer order."
+apart.  Each member is (POS ID KEY PLACED), KEY its TODOIST-ORDER.
+PLACED is non-nil when the next write-back sends the element's key
+whatever it is: an element about to be created, or one Todoist puts last,
+as it does a task reopened or moved to another parent and a section
+unarchived since the last sync.  The members of a group come in
+buffer order."
   (let ((groups (make-hash-table :test 'equal))
         (group-keys nil)
+        (project (orgist--element-id (point-min)))
         (ancestors nil))
     (org-with-wide-buffer
      (goto-char (point-min))
@@ -1026,18 +1031,25 @@ members of a group come in buffer order."
        (goto-char (match-beginning 0))
        (let ((level (org-current-level))
              (pos (point)))
-         (while (and ancestors (>= (caar ancestors) level))
+         (while (and ancestors (>= (car (car ancestors)) level))
            (pop ancestors))
          (if (orgist--archived-root-p)
              (goto-char (orgist--subtree-end))
            (when-let* ((id (orgist--order-member-id)))
-             (let ((group (cons (cdar ancestors)
-                                (and (org-entry-get pos "SECTION") t))))
+             (let* ((group (cons (nth 1 (car ancestors))
+                                 (and (org-entry-get pos "SECTION") t)))
+                    (snapshot (and orgist-snapshots (gethash id orgist-snapshots)))
+                    (placed (if snapshot
+                                (or (plist-get snapshot :checked)
+                                    (plist-get snapshot :archived-p)
+                                    (not (equal (plist-get snapshot :parent-id)
+                                                (if ancestors (nth 2 (car ancestors)) project))))
+                              (orgist--temp-id-p id))))
                (unless (gethash group groups)
                  (push group group-keys))
-               (push (list pos id (org-entry-get pos "TODOIST-ORDER"))
+               (push (list pos id (org-entry-get pos "TODOIST-ORDER") placed)
                      (gethash group groups))))
-           (push (cons level pos) ancestors)
+           (push (list level pos (orgist--element-id)) ancestors)
            (end-of-line)))))
     (mapcar (lambda (group) (nreverse (gethash group groups)))
             (nreverse group-keys))))
@@ -1077,7 +1089,9 @@ Within each sibling group (see `orgist--order-groups'), the headings
 whose keys already ascend in buffer order keep them; the others, such
 as new, moved or pasted headings, get keys between those of their
 kept neighbours.  No other heading changes, so placing a heading
-costs one command.  Returns the IDs whose key changed."
+costs one command.  A heading whose key goes out anyway (PLACED in
+`orgist--order-groups') is the one to change when it no longer fits:
+it then costs nothing more.  Returns the IDs whose key changed."
   (let ((writes nil)
         (changed nil))
     (dolist (group (orgist--order-groups))
@@ -1087,11 +1101,13 @@ costs one command.  Returns the IDs whose key changed."
                     (when run
                       (cl-loop for member in (reverse run)
                                for key in (orgist-order-keys-between lower upper (length run))
+                               unless (equal key (nth 2 member))
                                do (push (cons (car member) key) writes)
                                (push (nth 1 member) changed))
                       (setq run nil))))
           (cl-loop for member in group
-                   for kept in (orgist--order-keys-kept (mapcar (lambda (m) (nth 2 m)) group))
+                   for kept in (orgist--order-keys-kept
+                                (mapcar (lambda (m) (unless (nth 3 m) (nth 2 m))) group))
                    do (if kept
                           (progn (flush (nth 2 member))
                                  (setq lower (nth 2 member)))
@@ -1134,13 +1150,14 @@ In buffer order, the heading at point included."
   "Return how the sibling heading at point constrains an element.
 The element has order KEY, valid or nil, and is a section when
 SECTION is non-nil.  Returns `before' when the sibling must stay
-above it, `after' when below, or nil.  Tasks come before sections.
-Siblings of the element's type count only when they take part in
-sibling order with a valid key and, with ANCHOR-P, when it accepts
-their ID."
+above it, `after' when below, or nil.  A task stays above the
+sections, as Todoist shows them; a section is placed among sections
+only, wherever tasks were written.  Siblings of the element's type
+count only when they take part in sibling order with a valid key
+and, with ANCHOR-P, when it accepts their ID."
   (let ((sibling-section (and (org-entry-get (point) "SECTION") t)))
     (cond
-     ((and section (not sibling-section)) 'before)
+     ((and section (not sibling-section)) nil)
      ((and (not section) sibling-section) 'after)
      (t
       (when-let* ((id (orgist--order-member-id))
@@ -1153,10 +1170,10 @@ their ID."
 
 (defun orgist-position-element-by-order (key element-type &optional anchor-p)
   "Move the subtree at point among its siblings to where order KEY sorts.
-ELEMENT-TYPE is `item' or `section'.  Tasks come before sections.
-Among its own type the subtree moves only when a sibling's key sorts
-it elsewhere; done tasks and headings that are not elements never
-cause a move.  A KEY that is nil or invalid sorts after every sibling
+ELEMENT-TYPE is `item' or `section'.  A task stays above the
+sections (see `orgist--order-rank').  Among its own type the subtree
+moves only when a sibling's key sorts it elsewhere; done tasks and
+headings that are not elements never cause a move.  A KEY that is nil or invalid sorts after every sibling
 of its type.  With ANCHOR-P, only the siblings whose ID it accepts
 count among those of its type.  Returns non-nil if the subtree moved."
   (org-back-to-heading t)
@@ -3730,22 +3747,27 @@ heading levels."
                       (setq is-new t))
                     ;; 3. Update content/properties
                     (orgist-update-element element is-new)
-                    ;; 4. Reposition among siblings if new, reparented,
-                    ;;    transplanted from another file, or its key
-                    ;;    changed.  Todoist returns siblings whose
-                    ;;    `child_order' shifted with keys unchanged; those
-                    ;;    stay put.
+                    ;; 4. Place it among its siblings.  An open element
+                    ;;    goes where its key sorts, even with the key
+                    ;;    unchanged: a task reopened in Todoist may sit
+                    ;;    anywhere, as done tasks keep no order.  One
+                    ;;    already in place does not move, so the siblings
+                    ;;    Todoist returns with only their `child_order'
+                    ;;    shifted stay put.  A done element moves when it
+                    ;;    is new, reparented, transplanted or rekeyed.
                     (let* ((old-order (org-entry-get (point) "TODOIST-ORDER"))
-                           (needs-position (or is-new
-                                              was-reparented
-                                              transplanted
-                                              (and order (not (equal old-order order))))))
+                           (placed (or is-new was-reparented transplanted)))
                       (when order
                         (org-set-property "TODOIST-ORDER" order))
-                      (when needs-position
-                        (orgist-log 'debug "Repositioning %s (old-order=%s new-order=%s)"
+                      (when (and (or placed
+                                     (and order (not (equal old-order order)))
+                                     (save-excursion
+                                       (org-back-to-heading t)
+                                       (orgist--order-member-id)))
+                                 (or (orgist-position-element-by-order order element-type)
+                                     placed))
+                        (orgist-log 'debug "Placed %s (old-order=%s new-order=%s)"
                                     label old-order order)
-                        (orgist-position-element-by-order order element-type)
                         ;; org-move-subtree can eat blank lines between a
                         ;; parent's body text and its first child heading,
                         ;; and the trailing blank line of the moved subtree

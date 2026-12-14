@@ -166,9 +166,9 @@ Snapshots from versions that stopped the description at the first child heading 
 
 Todoist orders the open tasks under one parent, and the sections of one project, by =order_key=: a string such as =a0= or =amVT4HPE=, compared character by character.  A new key fits between any two keys, so placing one task never changes another.  =TODOIST-ORDER= holds the key.
 
-- On save, each task or section whose key no longer fits its place in the file gets a new key between its neighbours' keys.  This covers new headings and headings moved by any means: =org-move-subtree-up=, refile, sort, kill and yank, or an edit outside Emacs.  The siblings whose keys still fit keep them.
+- On save, each task or section whose key no longer fits its place in the file gets a new key between its neighbours' keys.  This covers new headings and headings moved by any means: =org-move-subtree-up=, refile, sort, kill and yank, or an edit outside Emacs.  The siblings whose keys still fit keep them.  When a heading whose key goes out anyway (new, reopened, or moved to another parent) no longer fits, it is the one that changes.
 - A new task or section is created with its key.  A moved one is sent its key in =item_update= or =section_update=.  After =item_move= or =item_uncomplete=, which put the task last in Todoist, its key is sent again.
-- On pull, a heading moves only when its new key sorts it elsewhere among its open siblings.
+- On pull, an open task or section moves only when its key sorts it elsewhere among its open siblings.  This places a task reopened in Todoist too, even with its key unchanged.  Tasks stay above the sections, as Todoist shows them; a section is ordered among sections only.
 - Done tasks and archived sections are out of Todoist's lists.  They keep their place and their key, and they never block a move.
 - The review shows a new key as the task it now follows, for example =after Coralie=.
 
@@ -449,7 +449,7 @@ commands with a =project_id= target.
 | Metadata          | =./test-run.sh metadata=          |    18 | Non-Todoist property preservation    |
 | New features      | =./test-run.sh features=          |   101 | Timezone, duration, labels, etc.     |
 | Attachments       | =./test-run.sh attachments=       |    52 | ATTACH tag, pull/push, diff, confirm |
-| ERT regression    | =./test-run.sh ert=               |   195 | Identity, ordering, spacing, log notes, guards, review, seams |
+| ERT regression    | =./test-run.sh ert=               |   199 | Identity, ordering, two-sided order simulation, spacing, log notes, guards, review, seams |
 | Live write-back   | =./test-run.sh live-writeback=    |    38 | Real API identity, description, order and safety-net round trips (needs token) |
 | Live attachments  | =./test-run.sh live-attachments=  |    19 | Real API attachment CRUD (needs token) |
 

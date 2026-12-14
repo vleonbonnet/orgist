@@ -303,10 +303,11 @@ buffer visiting the file."
     (let* ((commands (orgist-test--commands))
            (types (mapcar (lambda (c) (alist-get 'type c)) commands)))
       (should (equal types '("item_move" "item_update")))
-      ;; Its old key sorts after Child's, so it keeps it, and the key
-      ;; still goes out: Todoist puts a moved task last.
-      (should (equal (orgist-test--key "Mover") "a2"))
-      (should (equal (alist-get 'order_key (alist-get 'args (cadr commands))) "a2")))))
+      ;; Todoist puts a moved task last, so its key goes out after the
+      ;; move: a fresh one after Child's, its old one counting for nothing.
+      (should (equal (orgist-test--key "Mover") "a1"))
+      (should (equal (orgist-test--key "Child") "a0"))
+      (should (equal (alist-get 'order_key (alist-get 'args (cadr commands))) "a1")))))
 
 (ert-deftest orgist-order-keys/edit-and-move-share-one-update ()
   "A task renamed and moved goes out as one update."
@@ -370,12 +371,12 @@ buffer visiting the file."
   "A pulled sibling whose child_order shifted but whose key did not stays put."
   (orgist-test--with-project orgist-test--recurring
     (let ((orgist--batch-save-pending (make-hash-table :test 'eq))
-          (placed 0))
-      (cl-letf* ((place (symbol-function 'orgist-position-element-by-order))
-                 ((symbol-function 'orgist-position-element-by-order)
+          (moves 0))
+      (cl-letf* ((move (symbol-function 'orgist--move-subtree))
+                 ((symbol-function 'orgist--move-subtree)
                   (lambda (&rest args)
-                    (cl-incf placed)
-                    (apply place args))))
+                    (cl-incf moves)
+                    (apply move args))))
         (orgist--apply-pull
          nil nil
          (list `((id . "6bbb") (content . "Jeremy-Ann") (description . "")
@@ -383,7 +384,7 @@ buffer visiting the file."
                  (checked . nil) (priority . 1) (labels . [])
                  (child_order . 40) (order_key . "an")
                  (added_at . "2026-01-01T10:00:00Z")))))
-      (should (= placed 0))
+      (should (= moves 0))
       (should (equal (orgist-test--titles) '("Coralie" "Jeremy-Ann" "Holidays")))
       (should (equal (orgist-test--key "Jeremy-Ann") "an")))))
 
@@ -401,6 +402,54 @@ buffer visiting the file."
       (should (equal (orgist-test--titles) '("Holidays" "Coralie" "Jeremy-Ann")))
       (should (equal (orgist-test--key "Holidays") "Zz"))
       (should-not (orgist-diff-all-elements)))))
+
+(ert-deftest orgist-order-keys/pull-places-a-task-reopened-in-todoist ()
+  "A done task reopened in Todoist goes where its key sorts, though the key is unchanged.
+Done tasks keep no order here, so the heading may sit anywhere."
+  (orgist-test--with-project
+      (concat (orgist-test--heading "*" "DONE" "Reopened" "6r" "a2")
+              (orgist-test--heading "*" "TODO" "One" "6a" "a1")
+              (orgist-test--heading "*" "TODO" "Three" "6c" "a3"))
+    (let ((orgist--batch-save-pending (make-hash-table :test 'eq)))
+      (orgist--apply-pull
+       nil nil
+       (list `((id . "6r") (content . "Reopened") (description . "")
+               (project_id . "PROJ1") (section_id . nil) (parent_id . nil)
+               (checked . :json-false) (priority . 1) (labels . [])
+               (child_order . 1) (order_key . "a2")
+               (added_at . "2026-01-01T10:00:00Z"))))
+      (should (equal (orgist-test--titles) '("One" "Reopened" "Three"))))))
+
+(ert-deftest orgist-order-keys/pull-moves-a-section-past-tasks-written-after-it ()
+  "A task written below the sections does not hold a section in place."
+  (orgist-test--with-project
+      (concat (orgist-test--heading "*" nil "Section A" "6sa" "a1" ":SECTION:  t\n")
+              (orgist-test--heading "*" "TODO" "Written last" "6t" "a0")
+              (orgist-test--heading "*" nil "Section B" "6sb" "a2" ":SECTION:  t\n"))
+    (let ((orgist--batch-save-pending (make-hash-table :test 'eq)))
+      (orgist--apply-pull
+       nil
+       (list '((id . "6sb") (name . "Section B") (project_id . "PROJ1")
+               (section_order . 0) (order_key . "a0")
+               (is_archived . :json-false) (is_deleted . :json-false)))
+       nil)
+      (should (equal (orgist-test--titles) '("Section B" "Section A" "Written last"))))))
+
+(ert-deftest orgist-order-keys/reopened-task-takes-the-new-key ()
+  "A reopened task out of place is the one rekeyed: its key goes out anyway."
+  ;; Either Two or Again must change; keeping Again's key would send
+  ;; Two's new key on top of Again's.
+  (orgist-test--with-project
+      (concat (orgist-test--heading "*" "TODO" "Two" "6b" "a3")
+              (orgist-test--heading "*" "DONE" "Again" "6r" "a2")
+              (orgist-test--heading "*" "TODO" "Four" "6d" "a4"))
+    (orgist-test--goto "Again")
+    (org-todo "TODO")
+    (let* ((commands (orgist-test--commands))
+           (types (mapcar (lambda (c) (alist-get 'type c)) commands)))
+      (should (equal types '("item_uncomplete" "item_update")))
+      (should (equal (orgist-test--key "Two") "a3"))
+      (should (equal (alist-get 'order_key (alist-get 'args (cadr commands))) "a3V")))))
 
 ;;; Review
 
