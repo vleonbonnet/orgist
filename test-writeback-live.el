@@ -13,7 +13,10 @@
 ;; a remote description edit rebuilds the body.
 ;; Order: tasks written, inserted and moved here take keys between their
 ;; neighbours' in Todoist, no other task changes, and a task moved in
-;; Todoist moves here.
+;; Todoist moves here.  Sections moved, tasks moved across sections and
+;; under other tasks, sorted, reversed in Todoist, moved on both sides
+;; before one sync, or completed and reopened in Todoist keep the same
+;; order on both sides.
 
 (add-to-list 'load-path
              (expand-file-name "~/.emacs.d/elpaca/builds/request"))
@@ -317,6 +320,200 @@ success, or nil on error."
     (orgist-live--check (null (with-current-buffer (orgist-live--buffer) (orgist-diff-all-elements)))
                         "nothing pending after the pull")))
 
+;;; Order in complex cases
+
+(defvar orgist-live--sections nil "Todoist IDs of sections this run created.")
+
+(defun orgist-live--todoist-state ()
+  "Return Todoist's open items and sections of the Orgtest project, as (ITEMS . SECTIONS)."
+  (let ((project (with-current-buffer (orgist-live--buffer) (orgist--element-id (point-min))))
+        state)
+    (request "https://api.todoist.com/api/v1/sync"
+      :type "POST" :sync t :parser 'json-read
+      :headers `(("Authorization" . ,(format "Bearer %s" orgist-bearer-token)))
+      :data '(("sync_token" . "*") ("resource_types" . "[\"items\", \"sections\"]"))
+      :success (cl-function (lambda (&key data &allow-other-keys) (setq state data))))
+    (cons (seq-filter (lambda (i) (and (equal (alist-get 'project_id i) project)
+                                       (not (eq (alist-get 'checked i) t))))
+                      (append (alist-get 'items state) nil))
+          (seq-filter (lambda (s) (equal (alist-get 'project_id s) project))
+                      (append (alist-get 'sections state) nil)))))
+
+(defun orgist-live--todoist-groups ()
+  "Return Todoist's sibling groups in Orgtest: an alist from (PARENT . TYPE) to IDs in order."
+  (let* ((state (orgist-live--todoist-state))
+         (project (with-current-buffer (orgist-live--buffer) (orgist--element-id (point-min))))
+         (groups nil))
+    (dolist (item (car state))
+      (let ((group (cons (or (alist-get 'parent_id item) (alist-get 'section_id item) project)
+                         'item)))
+        (push item (alist-get group groups nil nil #'equal))))
+    (dolist (section (cdr state))
+      (push section (alist-get (cons project 'section) groups nil nil #'equal)))
+    (mapcar (lambda (g)
+              (cons (car g)
+                    (mapcar (lambda (e) (alist-get 'id e))
+                            (sort (cdr g) :lessp (lambda (x y) (string< (alist-get 'order_key x)
+                                                                        (alist-get 'order_key y)))))))
+            groups)))
+
+(defun orgist-live--file-groups ()
+  "Return the file's sibling groups: an alist from (PARENT . TYPE) to IDs in file order."
+  (with-current-buffer (orgist-live--buffer)
+    (let ((groups nil))
+      (org-map-entries
+       (lambda ()
+         (when-let* ((id (orgist--order-member-id)))
+           (let ((group (cons (orgist--parent-element-id)
+                              (if (org-entry-get (point) "SECTION") 'section 'item))))
+             (setf (alist-get group groups nil nil #'equal)
+                   (append (alist-get group groups nil nil #'equal) (list id)))))))
+      groups)))
+
+(defun orgist-live--agree (what)
+  "Check that every sibling group stands in the same order in the file and in Todoist."
+  (let* ((todoist (orgist-live--todoist-groups))
+         (file (orgist-live--file-groups))
+         (differ (seq-filter (lambda (g) (not (equal (cdr g) (alist-get (car g) file nil nil #'equal))))
+                             todoist)))
+    (orgist-live--check (and (null differ) (length= file (length todoist)))
+                        (format "%s: same order on both sides%s" what
+                                (if differ (format " %S %S" differ file) "")))))
+
+(defvar orgist-live--sent nil "The commands the last push sent.")
+
+(defun orgist-live--push ()
+  "Write back, keeping the commands sent in `orgist-live--sent'."
+  (setq orgist-live--sent nil)
+  (let ((record (lambda (commands &rest _) (setq orgist-live--sent commands))))
+    (advice-add 'orgist-execute-write-back :before record)
+    (unwind-protect (orgist-write-back)
+      (advice-remove 'orgist-execute-write-back record))))
+
+(defun orgist-live--sent-types ()
+  (mapcar (lambda (c) (alist-get 'type c)) orgist-live--sent))
+
+(defun orgist-live--goto-section (title)
+  (goto-char (point-min))
+  (when (re-search-forward (format "^\\* %s$" (regexp-quote title)) nil t)
+    (org-back-to-heading t)
+    (point)))
+
+(defun orgist-live--order-complex (stamp)
+  (let* ((s1 (format "orgist live S1 %s" stamp))
+         (s2 (format "orgist live S2 %s" stamp))
+         (t1 (format "orgist live t1 %s" stamp))
+         (t2 (format "orgist live t2 %s" stamp))
+         (t3 (format "orgist live t3 %s" stamp))
+         (t4 (format "orgist live t4 %s" stamp))
+         (t5 (format "orgist live t5 %s" stamp)))
+    (message "--- Order: sections, moves across parents, both sides ---")
+    ;; Two sections with their tasks, written here.
+    (orgist-live--append (concat "* " s1 "\n** TODO " t1 "\n** TODO " t2 "\n** TODO " t3
+                                 "\n* " s2 "\n** TODO " t4 "\n** TODO " t5 "\n"))
+    (orgist-live--push)
+    (mapc #'orgist-live--id-of (list t1 t2 t3 t4 t5))
+    (with-current-buffer (orgist-live--buffer)
+      (dolist (title (list s1 s2))
+        (save-excursion
+          (when (orgist-live--goto-section title)
+            (push (orgist--element-id) orgist-live--sections)))))
+    (orgist-live--check (length= orgist-live--sections 2) "two sections created")
+    (orgist-live--agree "new sections and tasks")
+    ;; S2 moved above S1 here.
+    (with-current-buffer (orgist-live--buffer)
+      (orgist-live--goto-section s2)
+      (org-move-subtree-up)
+      (orgist-live--save))
+    (orgist-live--push)
+    (orgist-live--check (equal (orgist-live--sent-types) '("section_update"))
+                        (format "a section move sends one section_update %S" (orgist-live--sent-types)))
+    (orgist-live--agree "section moved here")
+    ;; t3 moved to the top of S1.
+    (with-current-buffer (orgist-live--buffer)
+      (orgist-live--goto t3)
+      (dotimes (_ 2) (org-move-subtree-up))
+      (orgist-live--save))
+    (orgist-live--push)
+    (orgist-live--check (equal (orgist-live--sent-types) '("item_update"))
+                        (format "a task move sends one item_update %S" (orgist-live--sent-types)))
+    (orgist-live--agree "task moved within its section")
+    ;; t4 moved from S2 into S1, between t3 and t1.
+    (with-current-buffer (orgist-live--buffer)
+      (orgist-live--goto t4)
+      (let* ((end (orgist--subtree-end))
+             (text (buffer-substring (point) end)))
+        (delete-region (point) end)
+        (orgist-live--goto t1)
+        (insert text))
+      (orgist-live--save))
+    (orgist-live--push)
+    (orgist-live--check (equal (orgist-live--sent-types) '("item_move" "item_update"))
+                        (format "a move to another section sends item_move, then the key %S"
+                                (orgist-live--sent-types)))
+    (orgist-live--agree "task moved to another section")
+    ;; t2 made the first subtask of t1.
+    (with-current-buffer (orgist-live--buffer)
+      (orgist-live--goto t2)
+      (org-demote-subtree)
+      (orgist-live--save))
+    (orgist-live--push)
+    (orgist-live--agree "task made a subtask")
+    ;; S1's tasks sorted here, in reverse.
+    (with-current-buffer (orgist-live--buffer)
+      (orgist-live--goto-section s1)
+      (org-sort-entries nil ?A)
+      (orgist-live--save))
+    (orgist-live--push)
+    (orgist-live--check (<= (length orgist-live--sent) 3)
+                        (format "sorting three tasks sends at most three keys (%d)"
+                                (length orgist-live--sent)))
+    (orgist-live--agree "section sorted here")
+    ;; S1's tasks reversed in Todoist.
+    (let* ((s1-id (with-current-buffer (orgist-live--buffer)
+                    (save-excursion (orgist-live--goto-section s1) (orgist--element-id))))
+           (order (alist-get (cons s1-id 'item) (orgist-live--todoist-groups) nil nil #'equal))
+           (keys (orgist-order-keys-between nil "Zz" (length order))))
+      (orgist-live--check
+       (orgist-live--sync-commands
+        (cl-mapcar (lambda (id key) `((type . "item_update") (uuid . ,(org-id-uuid))
+                                      (args (id . ,id) (order_key . ,key))))
+                   (reverse order) keys))
+       "Todoist reversed S1")
+      (orgist-live--pull)
+      (orgist-live--agree "section reversed in Todoist"))
+    ;; t5 moved in Todoist to the top of S1; t1 moved here in S1 meanwhile.
+    (let* ((s1-id (with-current-buffer (orgist-live--buffer)
+                    (save-excursion (orgist-live--goto-section s1) (orgist--element-id))))
+           (first (car (alist-get (cons s1-id 'item) (orgist-live--todoist-groups) nil nil #'equal)))
+           (t5-id (orgist-live--id-of t5)))
+      (orgist-live--check
+       (orgist-live--sync-commands
+        `(((type . "item_move") (uuid . ,(org-id-uuid)) (args (id . ,t5-id) (section_id . ,s1-id)))
+          ((type . "item_update") (uuid . ,(org-id-uuid))
+           (args (id . ,t5-id) (order_key . ,(orgist-order-key-between nil (orgist-live--key first)))))))
+       "Todoist moved t5 to the top of S1")
+      (with-current-buffer (orgist-live--buffer)
+        (orgist-live--goto t1)
+        (org-move-subtree-down)
+        (orgist-live--save))
+      (orgist-live--push)
+      (orgist-live--pull)
+      (orgist-live--agree "moves on both sides before one sync"))
+    ;; t3 completed, then reopened, in Todoist.
+    (let ((t3-id (orgist-live--id-of t3)))
+      (orgist-live--check
+       (orgist-live--sync-commands `(((type . "item_close") (uuid . ,(org-id-uuid)) (args (id . ,t3-id)))))
+       "Todoist completed t3")
+      (orgist-live--pull)
+      (orgist-live--check
+       (orgist-live--sync-commands `(((type . "item_uncomplete") (uuid . ,(org-id-uuid)) (args (id . ,t3-id)))))
+       "Todoist reopened t3")
+      (orgist-live--pull)
+      (orgist-live--agree "task completed and reopened in Todoist"))
+    (orgist-live--check (null (with-current-buffer (orgist-live--buffer) (orgist-diff-all-elements)))
+                        "nothing pending at the end")))
+
 (defun orgist-live--history ()
   (message "--- History ---")
   (let ((subjects (mapcar #'caddr (org-sync-safety-history-log (orgist--history)))))
@@ -338,11 +535,16 @@ success, or nil on error."
         (orgist-live--identity stamp)
         (orgist-live--description stamp)
         (orgist-live--order stamp)
+        (orgist-live--order-complex stamp)
         (orgist-live--history))
     (dolist (id orgist-live--created)
       (when (consp (orgist-live--api "GET" id))
         (message "cleanup: deleting task %s" id)
         (orgist-live--api "DELETE" id)))
+    (dolist (id orgist-live--sections)
+      (message "cleanup: deleting section %s" id)
+      (orgist-live--sync-commands `(((type . "section_delete") (uuid . ,(org-id-uuid))
+                                     (args (id . ,id))))))
     (dolist (buf (buffer-list))
       (when-let* ((file (buffer-file-name buf)))
         (when (string-prefix-p (expand-file-name orgist-base-dir) (expand-file-name file))
