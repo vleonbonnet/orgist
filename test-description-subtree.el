@@ -47,7 +47,7 @@
 {1} TODO Call the plumber
 :PROPERTIES:
 :ID:       6Xchild
-:TODOIST-ORDER: 0
+:TODOIST-ORDER: a0
 :END:
 Before Friday.
 
@@ -156,8 +156,8 @@ drawer into plain text, and the org-id in it stops resolving."
     (let ((orgist-snapshots (make-hash-table :test 'equal)))
       (insert "* TODO Parent\n:PROPERTIES:\n:ID:       6Xparent\n:END:\nIntro\n"
               "** Notes\nSome notes\n"
-              "*** TODO Nested\n:PROPERTIES:\n:ID:       6Xnested\n:TODOIST-ORDER: 1\n:END:\nNested body\n"
-              "** TODO Direct\n:PROPERTIES:\n:ID:       6Xdirect\n:TODOIST-ORDER: 0\n:END:\n")
+              "*** TODO Nested\n:PROPERTIES:\n:ID:       6Xnested\n:TODOIST-ORDER: a1\n:END:\nNested body\n"
+              "** TODO Direct\n:PROPERTIES:\n:ID:       6Xdirect\n:TODOIST-ORDER: a0\n:END:\n")
       (org-mode)
       (orgist-build-id-cache)
       (goto-char (point-min))
@@ -180,7 +180,7 @@ drawer into plain text, and the org-id in it stops resolving."
 * TODO Replace valve
 :PROPERTIES:
 :ID:       6Xtask
-:TODOIST-ORDER: 0
+:TODOIST-ORDER: a0
 :END:
 
 Buy the anti-siphon model.
@@ -197,7 +197,7 @@ Buy the anti-siphon model.
 :PROPERTIES:
 :ID:       6Xsec
 :SECTION:
-:TODOIST-ORDER: 0
+:TODOIST-ORDER: a0
 :END:
 
 Zone map.
@@ -251,7 +251,7 @@ as a pull does, so only edits made by BODY diff."
   "Return a Todoist item alist for the fixture task with DESCRIPTION."
   `((id . "6Xtask") (content . "Replace valve") (description . ,description)
     (project_id . "PROJ1") (section_id . nil) (parent_id . nil)
-    (checked . nil) (priority . 1) (labels . []) (child_order . 0)
+    (checked . nil) (priority . 1) (labels . []) (child_order . 0) (order_key . "a0")
     (added_at . "2026-01-01T10:00:00Z")))
 
 (ert-deftest orgist-description/edit-below-sub-heading-is-pushed ()
@@ -319,7 +319,7 @@ A local edit made before the pull stays a pending change."
   (orgist-test--with-project
     (goto-char (orgist-find-element-by-id "6Xsec"))
     (orgist-update-element
-     '((id . "6Xsec") (name . "Garden") (project_id . "PROJ1") (section_order . 0)))
+     '((id . "6Xsec") (name . "Garden") (project_id . "PROJ1") (section_order . 0) (order_key . "a0")))
     (let ((text (buffer-string)))
       (should (string-match-p "Zone map\\." text))
       (should (string-match-p "^\\*\\* Controller manual$" text))

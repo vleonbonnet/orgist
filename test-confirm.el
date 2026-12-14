@@ -279,7 +279,7 @@ text with it warned \"changed in Todoist\" for an unchanged task."
   (should (equal "T1" (orgist-confirm--command-element-id
                        '((type . "note_add") (temp_id . "N1") (args . ((item_id . "T1")))))))
   (should (equal "T4" (orgist-confirm--command-element-id
-                       '((type . "item_reorder") (args . ((items . [((id . "T4") (child_order . 1))])))))))
+                       '((type . "item_update") (args . ((id . "T4") (order_key . "a1")))))))
   (should (null (orgist-confirm--command-element-id
                  '((type . "label_add") (temp_id . "L1") (args . ((name . "x"))))))))
 

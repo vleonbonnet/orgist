@@ -369,13 +369,6 @@ Used by `maybe-enable-orgist' when re-enabling after a buffer revert.")
 Used to prevent cascading write-back triggers when saving
 multiple orgist buffers before a diff scan.")
 
-(defvar orgist--inhibit-sibling-order-update nil
-  "When non-nil, `orgist--update-sibling-orders' does nothing.
-Bound during programmatic moves performed by orgist itself
-(e.g. `orgist-position-element-by-order' during inbound sync) so
-that those moves don't renumber every sibling's TODOIST-ORDER and
-trigger a flood of spurious item_reorder write-backs.")
-
 (defvar orgist--log-buffer nil
   "When non-nil, a list accumulator for deferred log writes.")
 
@@ -805,11 +798,6 @@ Returns non-nil if handled, nil otherwise.  Intended for
             (when orgist-sync-on-save
               (add-hook 'after-save-hook #'orgist--after-save nil t))
             (add-hook 'org-open-at-point-functions #'orgist--open-at-point nil t)
-            ;; Order tracking: update TODOIST-ORDER when user moves headings
-            (advice-add 'org-move-subtree-down :after #'orgist--after-move-subtree)
-            (advice-add 'org-move-subtree-up :after #'orgist--after-move-subtree)
-            (add-hook 'org-after-refile-insert-hook #'orgist--on-refile-insert nil t)
-            (add-hook 'org-after-sorting-entries-or-items-hook #'orgist--on-sort nil t)
             ;; Start the auto-pull timer unconditionally — it guards
             ;; against double-init internally.  Must live outside the
             ;; unless clause because orgist-sync-mutex is always t
@@ -823,10 +811,6 @@ Returns non-nil if handled, nil otherwise.  Intended for
               (orgist)))
         (remove-hook 'after-save-hook #'orgist--after-save t)
         (remove-hook 'org-open-at-point-functions #'orgist--open-at-point t)
-        (advice-remove 'org-move-subtree-down #'orgist--after-move-subtree)
-        (advice-remove 'org-move-subtree-up #'orgist--after-move-subtree)
-        (remove-hook 'org-after-refile-insert-hook #'orgist--on-refile-insert t)
-        (remove-hook 'org-after-sorting-entries-or-items-hook #'orgist--on-sort t)
         (unless orgist-sync-mutex
           (orgist-log 'info "orgist disabled"))
         (unless (orgist--any-orgist-buffer-p)
@@ -834,101 +818,597 @@ Returns non-nil if handled, nil otherwise.  Intended for
     (orgist-log 'info "Please set orgist-bearer-token.")
     (setq orgist-mode nil)))
 
-(defun orgist--update-sibling-orders ()
-  "Recompute TODOIST-ORDER for all same-type siblings of the heading at point.
-Called from org move/refile hooks to keep TODOIST-ORDER in sync
-with buffer position, enabling write-back to detect reorders."
-  (when (and orgist-mode
-             (not orgist--inhibit-sibling-order-update)
-             (org-at-heading-p)
-             (org-entry-get (point) "TODOIST-ORDER"))
-    (orgist--renumber-siblings-at-point)))
+;;; Order keys
+;;
+;; Todoist orders siblings by `order_key', a fractional index: a string
+;; compared character by character, with room for another key between
+;; any two.  TODOIST-ORDER holds the key, so placing a task among its
+;; siblings changes that task's key alone.  Keys follow the format of
+;; rocicorp's fractional-indexing library (CC0), as Todoist's do: an
+;; integer part whose first character gives its length (`a0', `b12',
+;; `Zz'), then base-62 fraction digits that never end in 0.
 
-(defun orgist--renumber-siblings-at-point ()
-  "Number the same-type siblings of the heading at point 0..n by buffer position.
-Only siblings carrying both a Todoist ID and :TODOIST-ORDER: take part
-\(see `orgist--collect-direct-children').  Returns an alist of
-\(ID . NEW-ORDER) for the siblings whose stored order changed, the
-heading at point excluded, so a caller that runs after the snapshot
-diff can re-diff exactly those."
-  (let* ((my-id (orgist--element-id))
-         (is-section (not (null (org-entry-get (point) "SECTION"))))
-         (parent-level (save-excursion
-                         (if (org-up-heading-safe) (org-current-level) 0)))
-         (children (save-excursion
-                     (if (> parent-level 0)
-                         (progn (org-up-heading-safe)
-                                (orgist--collect-direct-children parent-level))
-                       (goto-char (point-min))
-                       (orgist--collect-direct-children 0))))
-         ;; Filter to same type
-         (siblings (seq-filter
-                    (lambda (c) (eq (nth 2 c) is-section))
-                    children))
-         (changed '())
-         (idx 0)
-         (todo '()))
-    ;; Assign sequential order values based on buffer position.
-    (dolist (sib siblings)
-      (unless (= (nth 1 sib) idx)
-        (push (cons sib idx) todo)
-        (unless (equal (car sib) my-id)
-          (push (cons (car sib) idx) changed)))
-      (setq idx (1+ idx)))
-    ;; Write from the last sibling backwards: the positions were captured
-    ;; before any edit, and rewriting an earlier sibling's property value
-    ;; \(e.g. "9" -> "10") would shift every later position off its
-    ;; heading.  TODO was built by `push', so it is already in reverse
-    ;; buffer order.
-    (dolist (entry todo)
-      (save-excursion
-        (goto-char (nth 3 (car entry)))
-        (org-set-property "TODOIST-ORDER" (number-to-string (cdr entry)))))
+(defconst orgist--order-key-digits
+  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+  "The digits of an order key, in ascending order.")
+
+(defconst orgist--order-key-smallest-integer (concat "A" (make-string 26 ?0))
+  "The smallest integer part, which no order key may be.")
+
+(defun orgist--order-key-digit (char)
+  "Return the value of order key digit CHAR."
+  (cond ((<= ?0 char ?9) (- char ?0))
+        ((<= ?A char ?Z) (+ 10 (- char ?A)))
+        ((<= ?a char ?z) (+ 36 (- char ?a)))
+        (t (error "Invalid order key digit: %c" char))))
+
+(defun orgist--order-key-integer-length (head)
+  "Return the length of the integer part of a key that starts with HEAD.
+Return nil when HEAD cannot start a key."
+  (cond ((<= ?a head ?z) (+ (- head ?a) 2))
+        ((<= ?A head ?Z) (+ (- ?Z head) 2))))
+
+(defun orgist-order-key-valid-p (key)
+  "Return non-nil if KEY is a valid order key."
+  (and (stringp key)
+       (string-match-p "\\`[0-9A-Za-z]+\\'" key)
+       (let ((n (orgist--order-key-integer-length (aref key 0))))
+         (and n
+              (not (length< key n))
+              (not (equal key orgist--order-key-smallest-integer))
+              (or (length= key n)
+                  (/= (aref key (1- (length key))) ?0))))))
+
+(defun orgist--order-key-check (key)
+  "Signal an error unless KEY is a valid order key."
+  (unless (orgist-order-key-valid-p key)
+    (error "Invalid order key: %S" key)))
+
+(defun orgist--order-key-integer-part (key)
+  "Return the integer part of order KEY."
+  (substring key 0 (orgist--order-key-integer-length (aref key 0))))
+
+(defun orgist--order-key-midpoint (a b)
+  "Return fraction digits that sort after A and before B.
+A is a fraction, possibly empty; B is a fraction after A, or nil for
+no upper bound.  Neither may end in the digit 0."
+  (when (and b (not (string< a b)))
+    (error "Order key fraction %s is not below %s" a b))
+  (when (or (string-suffix-p "0" a) (and b (string-suffix-p "0" b)))
+    (error "Order key fraction ends in 0"))
+  (let ((n 0))
+    (when b
+      ;; Skip the longest common prefix, reading A padded with zeros.
+      (while (and (length> b n)
+                  (eq (if (length> a n) (aref a n) ?0) (aref b n)))
+        (setq n (1+ n))))
+    (if (> n 0)
+        (concat (substring b 0 n)
+                (orgist--order-key-midpoint (substring a (min n (length a)))
+                                            (substring b n)))
+      (let ((digit-a (if (string-empty-p a) 0 (orgist--order-key-digit (aref a 0))))
+            (digit-b (if b (orgist--order-key-digit (aref b 0)) 62)))
+        (cond
+         ((> (- digit-b digit-a) 1)
+          (string (aref orgist--order-key-digits (/ (+ digit-a digit-b 1) 2))))
+         ((and b (length> b 1))
+          (substring b 0 1))
+         (t
+          (concat (string (aref orgist--order-key-digits digit-a))
+                  (orgist--order-key-midpoint (if (string-empty-p a) "" (substring a 1))
+                                              nil))))))))
+
+(defun orgist--order-key-step-integer (int step)
+  "Return the integer part one STEP (1 or -1) from INT, or nil past the end."
+  (let* ((up (> step 0))
+         (wrap (if up ?0 ?z))
+         (i (1- (length int)))
+         (trailing "")
+         (result nil))
+    (while (and (not result) (>= i 1))
+      (let ((d (+ (orgist--order-key-digit (aref int i)) step)))
+        (if (or (= d 62) (= d -1))
+            (setq trailing (concat (string wrap) trailing))
+          (setq result (concat (substring int 0 i)
+                               (string (aref orgist--order-key-digits d))
+                               trailing))))
+      (setq i (1- i)))
+    (or result
+        (let ((head (aref int 0)))
+          (unless (eq head (if up ?z ?A))
+            (let* ((next (cond ((and up (eq head ?Z)) ?a)
+                               ((and (not up) (eq head ?a)) ?Z)
+                               (t (+ head step))))
+                   (delta (- (orgist--order-key-integer-length next)
+                             (orgist--order-key-integer-length head))))
+              (concat (string next)
+                      (cond ((> delta 0) (concat trailing (string wrap)))
+                            ((< delta 0) (substring trailing 1))
+                            (t trailing)))))))))
+
+(defun orgist-order-key-between (a b)
+  "Return an order key that sorts after A and before B.
+A nil A means no lower bound, a nil B no upper bound."
+  (when a (orgist--order-key-check a))
+  (when b (orgist--order-key-check b))
+  (when (and a b (not (string< a b)))
+    (error "Order key %s is not below %s" a b))
+  (cond
+   ((and (null a) (null b)) "a0")
+   ((null a)
+    (let* ((ib (orgist--order-key-integer-part b))
+           (fb (substring b (length ib))))
+      (cond
+       ((equal ib orgist--order-key-smallest-integer)
+        (concat ib (orgist--order-key-midpoint "" fb)))
+       ((string< ib b) ib)
+       (t (or (orgist--order-key-step-integer ib -1)
+              (error "No order key below %s" b))))))
+   ((null b)
+    (let ((ia (orgist--order-key-integer-part a)))
+      (or (orgist--order-key-step-integer ia 1)
+          (concat ia (orgist--order-key-midpoint (substring a (length ia)) nil)))))
+   (t
+    (let* ((ia (orgist--order-key-integer-part a))
+           (fa (substring a (length ia)))
+           (ib (orgist--order-key-integer-part b)))
+      (if (equal ia ib)
+          (concat ia (orgist--order-key-midpoint fa (substring b (length ib))))
+        (let ((next (or (orgist--order-key-step-integer ia 1)
+                        (error "No order key above %s" a))))
+          (if (string< next b)
+              next
+            (concat ia (orgist--order-key-midpoint fa nil)))))))))
+
+(defun orgist-order-keys-between (a b n)
+  "Return N order keys in ascending order, after A and before B.
+A nil A means no lower bound, a nil B no upper bound."
+  (cond
+   ((<= n 0) nil)
+   ((= n 1) (list (orgist-order-key-between a b)))
+   ((null b)
+    (let ((keys (list (orgist-order-key-between a nil))))
+      (dotimes (_ (1- n))
+        (push (orgist-order-key-between (car keys) nil) keys))
+      (nreverse keys)))
+   ((null a)
+    (let ((keys (list (orgist-order-key-between nil b))))
+      (dotimes (_ (1- n))
+        (push (orgist-order-key-between nil (car keys)) keys))
+      keys))
+   (t
+    (let* ((mid (/ n 2))
+           (c (orgist-order-key-between a b)))
+      (append (orgist-order-keys-between a c mid)
+              (list c)
+              (orgist-order-keys-between c b (- n mid 1)))))))
+
+;;; Sibling order
+;;
+;; Todoist orders the open tasks under one parent, and the sections of
+;; one project, each among themselves.  A save gives a new key to each
+;; heading whose key no longer fits its place, whatever moved it, and
+;; a pull moves a heading only when its key sorts it elsewhere.
+
+(defun orgist--order-member-id ()
+  "Return the ID of the heading at point when it takes part in sibling order.
+That is an open task or an unarchived section, bound to Todoist or
+about to be created there: a dash-free ID, or a temporary ID in
+`orgist-todoist-id-property' or on a section.  An org-id in :ID: is
+neither, even when a snapshot names it.  Done tasks and archived
+sections are out of Todoist's lists; other headings are not elements.
+Point must be on the heading, which must not lie inside an archived
+subtree."
+  (when-let* ((id (orgist--element-id))
+              ((not (orgist--archived-root-p))))
+    (let ((section (org-entry-get (point) "SECTION")))
+      (and (if section
+               (not (member "ARCHIVE" (org-get-tags nil t)))
+             (let ((state (org-get-todo-state)))
+               (and state (not (member state org-done-keywords)))))
+           (or (not (orgist--temp-id-p id))
+               section
+               (org-entry-get (point) orgist-todoist-id-property))
+           id))))
+
+(defun orgist--order-groups ()
+  "Return the sibling groups of the current buffer.
+A group holds the headings under one parent that take part in
+sibling order (see `orgist--order-member-id'), tasks and sections
+apart.  Each member is (POS ID KEY), KEY its TODOIST-ORDER, and the
+members of a group come in buffer order."
+  (let ((groups (make-hash-table :test 'equal))
+        (group-keys nil)
+        (ancestors nil))
+    (org-with-wide-buffer
+     (goto-char (point-min))
+     (while (re-search-forward org-outline-regexp-bol nil t)
+       (goto-char (match-beginning 0))
+       (let ((level (org-current-level))
+             (pos (point)))
+         (while (and ancestors (>= (caar ancestors) level))
+           (pop ancestors))
+         (if (orgist--archived-root-p)
+             (goto-char (orgist--subtree-end))
+           (when-let* ((id (orgist--order-member-id)))
+             (let ((group (cons (cdar ancestors)
+                                (and (org-entry-get pos "SECTION") t))))
+               (unless (gethash group groups)
+                 (push group group-keys))
+               (push (list pos id (org-entry-get pos "TODOIST-ORDER"))
+                     (gethash group groups))))
+           (push (cons level pos) ancestors)
+           (end-of-line)))))
+    (mapcar (lambda (group) (nreverse (gethash group groups)))
+            (nreverse group-keys))))
+
+(defun orgist--order-keys-kept (keys)
+  "Return which of KEYS can keep their value, as a list of booleans.
+KEYS are the keys of a sibling group in buffer order.  The kept ones
+are a longest series of valid keys, not necessarily adjacent, that
+already ascend; every other member needs a new key.  Between equally
+long series, the one whose members come later wins: after a heading
+moves up past a neighbour, the heading is the one that changes."
+  (let* ((v (vconcat keys))
+         (n (length v))
+         (len (make-vector n 0))
+         (prev (make-vector n nil))
+         (best nil))
+    (dotimes (i n)
+      (when (orgist-order-key-valid-p (aref v i))
+        (aset len i 1)
+        (dotimes (j i)
+          (when (and (> (aref len j) 0)
+                     (string< (aref v j) (aref v i))
+                     (>= (1+ (aref len j)) (aref len i)))
+            (aset len i (1+ (aref len j)))
+            (aset prev i j)))
+        (when (or (null best) (>= (aref len i) (aref len best)))
+          (setq best i))))
+    (let ((kept (make-vector n nil)))
+      (while best
+        (aset kept best t)
+        (setq best (aref prev best)))
+      (append kept nil))))
+
+(defun orgist--reconcile-order-keys ()
+  "Give a new key to each heading whose TODOIST-ORDER no longer fits its place.
+Within each sibling group (see `orgist--order-groups'), the headings
+whose keys already ascend in buffer order keep them; the others, such
+as new, moved or pasted headings, get keys between those of their
+kept neighbours.  No other heading changes, so placing a heading
+costs one command.  Returns the IDs whose key changed."
+  (let ((writes nil)
+        (changed nil))
+    (dolist (group (orgist--order-groups))
+      (let ((lower nil)
+            (run nil))
+        (cl-flet ((flush (upper)
+                    (when run
+                      (cl-loop for member in (reverse run)
+                               for key in (orgist-order-keys-between lower upper (length run))
+                               do (push (cons (car member) key) writes)
+                               (push (nth 1 member) changed))
+                      (setq run nil))))
+          (cl-loop for member in group
+                   for kept in (orgist--order-keys-kept (mapcar (lambda (m) (nth 2 m)) group))
+                   do (if kept
+                          (progn (flush (nth 2 member))
+                                 (setq lower (nth 2 member)))
+                        (push member run)))
+          (flush nil))))
+    ;; From the end of the buffer back, so earlier positions stay valid.
+    (dolist (write (sort writes (lambda (a b) (> (car a) (car b)))))
+      (org-entry-put (car write) "TODOIST-ORDER" (cdr write)))
+    (when changed
+      (orgist-log 'debug "New order keys for %d heading(s) placed here: %s"
+                  (length changed) (string-join (reverse changed) ", ")))
     (nreverse changed)))
 
-(defun orgist--assign-new-heading-order ()
-  "Give the new task heading at point a TODOIST-ORDER matching its position.
-Numbers it and its same-type siblings by buffer position so the
-item_add can carry a child_order: without one Todoist appends the
-task after its siblings and the next pull drags the heading to the
-bottom of its parent, undoing where the user wrote it.  Returns the
-\(ID . NEW-ORDER) alist of siblings whose order changed."
-  (org-entry-put (point) "TODOIST-ORDER" "0")
-  (orgist--renumber-siblings-at-point))
+(defun orgist--order-siblings ()
+  "Return the positions of the headings that share the parent of the one at point.
+In buffer order, the heading at point included."
+  (save-excursion
+    (org-back-to-heading t)
+    (let* ((self (point))
+           (level (org-current-level))
+           (bounds (save-excursion
+                     (if (org-up-heading-safe)
+                         (let ((end (orgist--subtree-end)))
+                           (end-of-line)
+                           (cons (point) end))
+                       (cons (point-min) (point-max)))))
+           (siblings nil))
+      (goto-char (car bounds))
+      (catch 'done
+        (while (re-search-forward org-outline-regexp-bol (cdr bounds) t)
+          (goto-char (match-beginning 0))
+          (let ((l (org-current-level)))
+            (cond ((< l level)
+                   (if (> (point) self) (throw 'done nil) (setq siblings nil)))
+                  ((= l level) (push (point) siblings))))
+          (end-of-line)))
+      (nreverse siblings))))
 
-(defun orgist--merge-sibling-order-changes (shifted file-changes)
-  "Re-diff the siblings in SHIFTED and merge the results into FILE-CHANGES.
-SHIFTED is the (ID . NEW-ORDER) alist from
-`orgist--renumber-siblings-at-point'.  The new-heading scan runs
-after the snapshot diff loop, so an order it changes on a known
-sibling would otherwise go unnoticed until that file is edited
-again.  Siblings without a snapshot (other new headings) need no
-entry: their item_add carries the order.  Returns the updated
-FILE-CHANGES alist."
-  (dolist (entry shifted)
-    (let ((sid (car entry)))
-      (when (gethash sid orgist-snapshots)
-        (let ((diff (save-excursion (orgist-diff-element sid))))
-          (setq file-changes (assoc-delete-all sid file-changes))
-          (when diff
-            (push (cons sid diff) file-changes))))))
-  file-changes)
+(defun orgist--order-rank (key section anchor-p)
+  "Return how the sibling heading at point constrains an element.
+The element has order KEY, valid or nil, and is a section when
+SECTION is non-nil.  Returns `before' when the sibling must stay
+above it, `after' when below, or nil.  Tasks come before sections.
+Siblings of the element's type count only when they take part in
+sibling order with a valid key and, with ANCHOR-P, when it accepts
+their ID."
+  (let ((sibling-section (and (org-entry-get (point) "SECTION") t)))
+    (cond
+     ((and section (not sibling-section)) 'before)
+     ((and (not section) sibling-section) 'after)
+     (t
+      (when-let* ((id (orgist--order-member-id))
+                  (sibling-key (org-entry-get (point) "TODOIST-ORDER"))
+                  ((orgist-order-key-valid-p sibling-key))
+                  ((or (null anchor-p) (funcall anchor-p id))))
+        (cond ((null key) 'before)
+              ((string< sibling-key key) 'before)
+              ((string< key sibling-key) 'after)))))))
 
-(defun orgist--after-move-subtree (&rest _)
-  "Advice for `org-move-subtree-down'/`up' to update TODOIST-ORDER.
-Recomputes order for all siblings after a subtree move."
-  (when (and orgist-mode (org-at-heading-p))
-    (orgist--update-sibling-orders)))
+(defun orgist-position-element-by-order (key element-type &optional anchor-p)
+  "Move the subtree at point among its siblings to where order KEY sorts.
+ELEMENT-TYPE is `item' or `section'.  Tasks come before sections.
+Among its own type the subtree moves only when a sibling's key sorts
+it elsewhere; done tasks and headings that are not elements never
+cause a move.  A KEY that is nil or invalid sorts after every sibling
+of its type.  With ANCHOR-P, only the siblings whose ID it accepts
+count among those of its type.  Returns non-nil if the subtree moved."
+  (org-back-to-heading t)
+  (let* ((start (point))
+         (heading (org-get-heading t t t t))
+         (section (eq element-type 'section))
+         (key (and (orgist-order-key-valid-p key) key))
+         (self-index nil)
+         (ranks nil))
+    (let ((index 0))
+      (dolist (pos (orgist--order-siblings))
+        (if (= pos start)
+            (setq self-index index)
+          (push (save-excursion
+                  (goto-char pos)
+                  (orgist--order-rank key section anchor-p))
+                ranks)
+          (setq index (1+ index)))))
+    (setq ranks (vconcat (nreverse ranks)))
+    (let* ((count (length ranks))
+           (in-place (and self-index
+                          (cl-loop for i below count
+                                   never (eq (aref ranks i)
+                                             (if (< i self-index) 'after 'before)))))
+           (last-before (cl-loop for i downfrom (1- count) to 0
+                                 when (eq (aref ranks i) 'before) return i))
+           (first-after (cl-loop for i below count
+                                 when (eq (aref ranks i) 'after) return i))
+           (target (cond (in-place self-index)
+                         (last-before (1+ last-before))
+                         (t first-after))))
+      (orgist-log 'debug "Positioning %s '%s' at point %d (order=%s)"
+                  (symbol-name element-type) heading start key)
+      (when (and self-index target (/= target self-index))
+        (dotimes (_ (abs (- target self-index)))
+          (orgist--move-subtree (if (< target self-index) 'up 'down)))
+        (orgist-log 'debug "Positioned '%s': %d -> %d" heading start (point))
+        t))))
 
-(defun orgist--on-refile-insert ()
-  "Hook for `org-after-refile-insert-hook' to update TODOIST-ORDER."
-  (when orgist-mode
-    (orgist--update-sibling-orders)))
+(defun orgist--order-position-labels ()
+  "Describe where the element at point sits among its siblings.
+Returns (TODOIST . HERE): TODOIST is its place by the keys of the
+last sync, HERE its place in the buffer, each \"first\" or \"after
+TITLE\".  TODOIST is nil when the last sync recorded no key."
+  (save-excursion
+    (org-back-to-heading t)
+    (let* ((self (point))
+           (section (and (org-entry-get (point) "SECTION") t))
+           (own (plist-get (gethash (orgist--element-id) orgist-snapshots) :order))
+           (here nil)
+           (before nil)
+           (before-key nil))
+      (dolist (pos (orgist--order-siblings))
+        (goto-char pos)
+        (when-let* (((/= pos self))
+                    (id (orgist--order-member-id))
+                    ((eq section (and (org-entry-get (point) "SECTION") t))))
+          (let ((title (car (orgist-extract-heading-and-tags)))
+                (key (plist-get (gethash id orgist-snapshots) :order)))
+            (when (< pos self)
+              (setq here title))
+            (when (and (orgist-order-key-valid-p own)
+                       (orgist-order-key-valid-p key)
+                       (string< key own)
+                       (or (null before-key) (string< before-key key)))
+              (setq before title
+                    before-key key)))))
+      (cl-flet ((label (title) (if title (format "after %s" title) "first")))
+        (cons (and (orgist-order-key-valid-p own) (label before))
+              (label here))))))
 
-(defun orgist--on-sort ()
-  "Hook for `org-after-sorting-entries-or-items-hook'."
-  (when orgist-mode
-    (orgist--update-sibling-orders)))
+;;; Migration to order keys
+;;
+;; Before order keys, TODOIST-ORDER and the snapshots held Todoist's
+;; integer `child_order'.  The first sync after the upgrade fetches
+;; Todoist's keys and converts both, once; a marker file records it.
+
+(defun orgist--order-keys-marker-file ()
+  "Return the file that records that the files hold order keys."
+  (expand-file-name "order_keys" orgist-base-dir))
+
+(defun orgist--legacy-orders-p ()
+  "Return non-nil if snapshots or project files still hold integer orders.
+Files are searched as text, without visiting them."
+  (orgist-load-snapshots)
+  (or (catch 'found
+        (maphash (lambda (_id snapshot)
+                   (when (numberp (plist-get snapshot :order))
+                     (throw 'found t)))
+                 orgist-snapshots)
+        nil)
+      (let ((integer-order "^[ \t]*:TODOIST-ORDER:[ \t]+-?[0-9]+[ \t]*$")
+            (case-fold-search t))
+        (seq-some (lambda (file)
+                    (if-let* ((buffer (find-buffer-visiting file)))
+                        (with-current-buffer buffer
+                          (org-with-wide-buffer
+                           (goto-char (point-min))
+                           (re-search-forward integer-order nil t)))
+                      (with-temp-buffer
+                        (insert-file-contents file)
+                        (re-search-forward integer-order nil t))))
+                  (orgist--project-files)))))
+
+(defun orgist--ensure-order-keys ()
+  "Return non-nil once the files and snapshots hold order keys.
+Files from before order keys are converted first (see
+`orgist--migrate-order-keys').  Returns nil when that fails; callers
+then leave the files alone, and the next sync tries again."
+  (cond
+   ((not (file-directory-p orgist-base-dir)) t)
+   ((file-exists-p (orgist--order-keys-marker-file)) t)
+   ((or (not (orgist--legacy-orders-p))
+        (orgist--migrate-order-keys))
+    (with-temp-file (orgist--order-keys-marker-file)
+      (insert (format-time-string "%FT%T%z\n")))
+    t)))
+
+(defun orgist--fetch-order-keys ()
+  "Return a table from element ID to Todoist's order key, or nil on failure.
+Open tasks and sections come from a full sync.  A heading open here
+that the full sync lacks, a task completed in Todoist since the last
+pull, is fetched on its own."
+  (let ((state nil))
+    (orgist-remote
+     'sync
+     :retry t
+     :data '(("sync_token" . "*")
+             ("resource_types" . "[\"items\", \"sections\"]"))
+     :parser 'json-read
+     :sync t
+     :timeout orgist-write-back-timeout
+     :error (cl-function
+             (lambda (&key error-thrown &allow-other-keys)
+               (orgist-log 'warn "Order keys: could not fetch Todoist's state: %S"
+                           error-thrown)))
+     :success (cl-function
+               (lambda (&key data &allow-other-keys)
+                 (setq state data))))
+    (when state
+      (let ((keys (make-hash-table :test 'equal)))
+        (seq-doseq (element (vconcat (alist-get 'items state) (alist-get 'sections state)))
+          (when-let* ((key (alist-get 'order_key element)))
+            (puthash (alist-get 'id element) key keys)))
+        (dolist (buffer (orgist--project-buffers t))
+          (with-current-buffer buffer
+            (dolist (group (orgist--order-groups))
+              (dolist (member group)
+                (let ((id (nth 1 member)))
+                  (unless (or (gethash id keys) (orgist--temp-id-p id))
+                    (when-let* ((element (save-excursion
+                                           (goto-char (car member))
+                                           (orgist--fetch-element
+                                            id (org-entry-get (point) "SECTION"))))
+                                (key (alist-get 'order_key element)))
+                      (puthash id key keys))))))))
+        keys))))
+
+(defun orgist--order-moved-here-p (id local)
+  "Return non-nil if element ID's integer order LOCAL differs from its snapshot.
+Such a heading was moved here since the last sync."
+  (when-let* ((snapshot (gethash id orgist-snapshots))
+              (order (plist-get snapshot :order)))
+    (not (equal local (format "%s" order)))))
+
+(defun orgist--migrate-order-keys-in-buffer (keys)
+  "Give the headings of the current buffer their order keys from KEYS.
+KEYS maps element IDs to Todoist's order keys.  A heading whose
+integer order matches its snapshot follows Todoist: it takes its key,
+and moves when the key sorts it elsewhere.  A heading moved here since
+the last sync keeps its place: it takes its key last, and the next
+write-back sends a new key where needed.  Returns (CONVERTED MOVED
+KEPT), the counts of headings that took a key, moved, and kept their
+place."
+  (let ((writes nil)
+        (moved-here nil)
+        (moved 0))
+    (dolist (group (orgist--order-groups))
+      (dolist (member group)
+        (pcase-let ((`(,pos ,id ,local) member))
+          (when-let* ((key (gethash id keys))
+                      ((not (equal local key))))
+            (if (orgist--order-moved-here-p id local)
+                (push (cons id key) moved-here)
+              (push (cons pos key) writes))))))
+    (dolist (write (sort writes (lambda (a b) (> (car a) (car b)))))
+      (org-entry-put (car write) "TODOIST-ORDER" (cdr write)))
+    (orgist-build-id-cache)
+    ;; Move the headings that follow Todoist into its order: those
+    ;; already in order stay, and each other one moves among them.
+    (let ((moved-here-ids (mapcar #'car moved-here)))
+      (dolist (group (orgist--order-groups))
+        (let* ((members (seq-remove (lambda (m) (member (nth 1 m) moved-here-ids)) group))
+               (anchors (make-hash-table :test 'equal))
+               (misplaced nil))
+          (cl-loop for member in members
+                   for kept in (orgist--order-keys-kept (mapcar (lambda (m) (nth 2 m)) members))
+                   do (cond (kept (puthash (nth 1 member) t anchors))
+                            ((orgist-order-key-valid-p (nth 2 member))
+                             (push member misplaced))))
+          (dolist (member (sort misplaced (lambda (a b) (string< (nth 2 a) (nth 2 b)))))
+            (when-let* ((pos (orgist-find-element-by-id (nth 1 member))))
+              (save-excursion
+                (goto-char pos)
+                (when (orgist-position-element-by-order
+                       (nth 2 member)
+                       (if (org-entry-get (point) "SECTION") 'section 'item)
+                       (lambda (id) (gethash id anchors)))
+                  (cl-incf moved)
+                  (orgist-log 'info "Order keys: moved \"%s\" in %s to its place in Todoist"
+                              (org-get-heading t t t t) (buffer-name))
+                  (orgist--normalize-body-spacing)
+                  (save-excursion
+                    (when (org-up-heading-safe)
+                      (orgist--normalize-body-spacing)))
+                  (orgist-rebuild-subtree-cache)))
+              (puthash (nth 1 member) t anchors))))))
+    (dolist (entry moved-here)
+      (when-let* ((pos (orgist-find-element-by-id (car entry))))
+        (org-entry-put pos "TODOIST-ORDER" (cdr entry))))
+    (list (length writes) moved (length moved-here))))
+
+(defun orgist--migrate-order-keys ()
+  "Replace the integer orders of the files and snapshots with order keys.
+Fetches Todoist's keys and gives each open task and section its key
+\(see `orgist--migrate-order-keys-in-buffer').  Done tasks keep their
+integer: their order no longer counts.  Each snapshot takes Todoist's
+key, or its integer as a string.  Returns non-nil on success."
+  (orgist-log 'info "Order keys: converting integer orders to Todoist's order keys...")
+  (when-let* ((keys (orgist--fetch-order-keys)))
+    (orgist--history-checkpoint "Before order keys: local state")
+    (let ((converted 0) (moved 0) (kept 0))
+      (dolist (buffer (orgist--project-buffers t))
+        (with-current-buffer buffer
+          (pcase-let ((`(,c ,m ,k) (orgist--migrate-order-keys-in-buffer keys)))
+            (cl-incf converted c)
+            (cl-incf moved m)
+            (cl-incf kept k))
+          (when (buffer-modified-p)
+            (save-buffer))))
+      (maphash (lambda (id snapshot)
+                 (let ((order (plist-get snapshot :order)))
+                   (when (numberp order)
+                     (puthash id (plist-put snapshot :order
+                                            (or (gethash id keys) (number-to-string order)))
+                              orgist-snapshots))))
+               orgist-snapshots)
+      (orgist-save-snapshots)
+      (orgist--history-checkpoint "Order keys from Todoist")
+      (orgist-log 'info "Order keys: %d heading(s) converted, %d moved to Todoist's order, %d kept the place they were moved to here"
+                  (+ converted kept) moved kept)
+      t)))
 
 (defun orgist--save-other-orgist-buffers ()
   "Save all other modified orgist buffers silently.
@@ -1051,6 +1531,14 @@ errors (curl SSL, timeout, HTTP 429/5xx) are retried up to
   (setq retries (or retries 0))
   (when (zerop retries)
     (orgist-log 'info "Syncing..."))
+  (if (not (or (> retries 0) (orgist--ensure-order-keys)))
+      (progn
+        (setq orgist-sync-mutex nil)
+        (orgist-log 'warn "Pull skipped: integer orders not yet converted to order keys; the next sync tries again"))
+    (orgist--pull-request retries)))
+
+(defun orgist--pull-request (retries)
+  "Request Todoist's changes and apply them; see `orgist-pull' for RETRIES."
   (let ((sync-token (if (file-exists-p orgist-sync-token-filename)
                         (with-temp-buffer
                           (insert-file-contents orgist-sync-token-filename)
@@ -3155,8 +3643,7 @@ heading levels."
              (project-id (alist-get 'project_id element))
              (section-id (alist-get 'section_id element))
              (parent-id (alist-get 'parent_id element))
-             (child-order (alist-get 'child_order element))
-             (section-order (alist-get 'section_order element))
+             (order-key (alist-get 'order_key element))
              (element-name (or (alist-get 'content element) (alist-get 'name element)))
              (label (orgist--id-label element-id element-name))
              (is-deleted (eq (alist-get 'is_deleted element) t))
@@ -3171,8 +3658,7 @@ heading levels."
           (orgist-log 'debug "Progress: [%d/%d] %ss %s" count total (symbol-name element-type) label))
         (orgist-log 'debug "[%d/%d] %s %s (parent=%s section=%s project=%s order=%s)"
                     count total (symbol-name element-type) label
-                    parent-id section-id project-id
-                    (or section-order child-order))
+                    parent-id section-id project-id order-key)
         (cond
          (is-deleted
           (orgist-delete-element element-id label))
@@ -3227,7 +3713,7 @@ heading levels."
                   ;; 1. Find or create element
                   (let ((is-new nil)
                         (was-reparented nil)
-                        (order (or section-order child-order)))
+                        (order order-key))
                     (if-let* ((existing-point (orgist-find-element-by-id element-id)))
                         (progn
                           (orgist-log 'debug "Found existing element %s at point %d"
@@ -3245,15 +3731,17 @@ heading levels."
                     ;; 3. Update content/properties
                     (orgist-update-element element is-new)
                     ;; 4. Reposition among siblings if new, reparented,
-                    ;;    transplanted from another file, or order changed
+                    ;;    transplanted from another file, or its key
+                    ;;    changed.  Todoist returns siblings whose
+                    ;;    `child_order' shifted with keys unchanged; those
+                    ;;    stay put.
                     (let* ((old-order (org-entry-get (point) "TODOIST-ORDER"))
                            (needs-position (or is-new
                                               was-reparented
                                               transplanted
-                                              (not (equal old-order
-                                                         (number-to-string order))))))
-                      (org-set-property "TODOIST-ORDER"
-                                        (number-to-string order))
+                                              (and order (not (equal old-order order))))))
+                      (when order
+                        (org-set-property "TODOIST-ORDER" order))
                       (when needs-position
                         (orgist-log 'debug "Repositioning %s (old-order=%s new-order=%s)"
                                     label old-order order)
@@ -3925,7 +4413,7 @@ Todoist parent is the task.  Returns the number of subtrees moved."
           (dolist (start (nreverse starts))
             (goto-char start)
             (when-let* ((order (org-entry-get (point) "TODOIST-ORDER")))
-              (orgist-position-element-by-order (string-to-number order) 'item))
+              (orgist-position-element-by-order order 'item))
             (set-marker start nil))))
       (goto-char task)
       (orgist-rebuild-subtree-cache)
@@ -4640,52 +5128,6 @@ it will jump over before moving."
   (if (eq direction 'down)
       (org-move-subtree-down)
     (org-move-subtree-up)))
-
-(defun orgist-position-element-by-order (child-order element-type)
-  "Position the current subtree according to its TODOIST-ORDER.
-Moves the subtree so that siblings are sorted by their TODOIST-ORDER
-property.  Items and sections are ordered independently — sections
-come after all items."
-  (org-back-to-heading)
-  (let ((heading (org-get-heading t t t t))
-        (start-pos (point))
-        ;; Suppress the org-move-subtree advice that renumbers every
-        ;; sibling's TODOIST-ORDER.  Inbound sync only moves the one
-        ;; element whose Todoist order changed; the other siblings'
-        ;; orders are still authoritative and must not be rewritten,
-        ;; or the next save will emit spurious item_reorder commands
-        ;; for the entire parent.
-        (orgist--inhibit-sibling-order-update t))
-    (orgist-log 'debug "Positioning %s '%s' at point %d (order=%s)"
-                (symbol-name element-type) heading start-pos child-order)
-    (if (eq element-type 'section)
-        ;; Sections: move to bottom among siblings, then sort by order
-        ;; among other sections.
-        (progn
-          (while (save-excursion (org-get-next-sibling))
-            (orgist--move-subtree 'down))
-          (while (save-excursion
-                   (and (org-get-previous-sibling)
-                        (org-entry-get (point) "SECTION")
-                        (let ((prev-order (string-to-number
-                                           (or (org-entry-get (point) "TODOIST-ORDER") "0"))))
-                          (> prev-order child-order))))
-            (orgist--move-subtree 'up)))
-      ;; Items: move all the way up to be the first sibling (items
-      ;; always come before sections), then move down past items with
-      ;; lower TODOIST-ORDER.  Stop before sections.
-      (while (save-excursion (org-get-previous-sibling))
-        (orgist--move-subtree 'up))
-      ;; Move down past items whose TODOIST-ORDER is lower.
-      (while (save-excursion
-               (and (org-get-next-sibling)
-                    (not (org-entry-get (point) "SECTION"))
-                    (let ((next-order (string-to-number
-                                       (or (org-entry-get (point) "TODOIST-ORDER") "0"))))
-                      (< next-order child-order))))
-        (orgist--move-subtree 'down)))
-    (when (/= start-pos (point))
-      (orgist-log 'debug "Positioned '%s': %d -> %d" heading start-pos (point)))))
 
 (defun orgist-get-project-buffer (project-id)
   "Get the buffer for a Todoist project ID.
@@ -5505,8 +5947,7 @@ hold local edits that have not been pushed yet."
          (deadline (org-entry-get (point) "DEADLINE"))
          (description (orgist-extract-body-text))
          (parent-id (orgist--parent-element-id))
-         (order (or (alist-get 'section_order element)
-                    (alist-get 'child_order element)))
+         (order (alist-get 'order_key element))
          (section-p (not (null name))))
     (let ((old-snap (gethash id orgist-snapshots))
           (duration (orgist-org-timestamp-extract-duration due)))
@@ -6332,23 +6773,27 @@ With PREFER-REMOTE, the review starts with every change set to take
 Todoist's version.  Holds the sync lock until the review opens."
   (setq orgist-sync-mutex (current-time))
   (orgist-log 'info "Rebuild: fetching Todoist's full state...")
-  (orgist-remote
-   'sync
-   :data `(("sync_token" . "*") ("resource_types" . ,orgist--sync-resource-types))
-   :parser 'json-read
-   :error (cl-function
-           (lambda (&key error-thrown &allow-other-keys)
-             (setq orgist-sync-mutex nil)
-             (orgist-log 'error "Rebuild: could not fetch Todoist's state: %S" error-thrown)))
-   :success (cl-function
-             (lambda (&key data &allow-other-keys)
-               (condition-case err
-                   (orgist--rebuild-from
-                    data (lambda (outcome)
-                           (orgist--finish-rebuild outcome nil prefer-remote)))
-                 (error
-                  (setq orgist-sync-mutex nil)
-                  (orgist-log 'error "Rebuild failed: %s" (error-message-string err))))))))
+  (if (not (orgist--ensure-order-keys))
+      (progn
+        (setq orgist-sync-mutex nil)
+        (orgist-log 'error "Rebuild: integer orders not yet converted to order keys; snapshots unchanged"))
+    (orgist-remote
+     'sync
+     :data `(("sync_token" . "*") ("resource_types" . ,orgist--sync-resource-types))
+     :parser 'json-read
+     :error (cl-function
+             (lambda (&key error-thrown &allow-other-keys)
+               (setq orgist-sync-mutex nil)
+               (orgist-log 'error "Rebuild: could not fetch Todoist's state: %S" error-thrown)))
+     :success (cl-function
+               (lambda (&key data &allow-other-keys)
+                 (condition-case err
+                     (orgist--rebuild-from
+                      data (lambda (outcome)
+                             (orgist--finish-rebuild outcome nil prefer-remote)))
+                   (error
+                    (setq orgist-sync-mutex nil)
+                    (orgist-log 'error "Rebuild failed: %s" (error-message-string err)))))))))
 
 (defvar orgist-confirm-prefer-remote)
 
@@ -6507,6 +6952,8 @@ deleted here is created again.  Applied by the pull code with no
 snapshot to compare against, so every field takes Todoist's value; the
 journal keeps any description text this replaces.  Orgist's own
 bookkeeping in the snapshot (`orgist--snapshot-bookkeeping') is kept."
+  (unless (orgist--ensure-order-keys)
+    (error "Integer orders not yet converted to order keys"))
   (orgist-load-snapshots)
   (let ((old (gethash id orgist-snapshots))
         (orgist--batch-save-pending (make-hash-table :test 'eq)))
@@ -6774,101 +7221,6 @@ DATE is YYYY-MM-DD, TIME is HH:MM or nil, REPEATER is like \"+7d\" or nil."
             (push (format "%s %d %s" every count unit-name) parts)))))
     (string-join (nreverse parts) " ")))
 
-(defun orgist--find-same-type-neighbor-order (direction is-section)
-  "Find the TODOIST-ORDER of the nearest same-type sibling.
-DIRECTION is `prev' or `next'.  IS-SECTION is non-nil for sections.
-Point must be on the heading.  Returns the order number or nil."
-  (let ((move-fn (if (eq direction 'prev)
-                     #'org-get-previous-sibling
-                   #'org-get-next-sibling))
-        (result nil))
-    (while (and (not result) (funcall move-fn))
-      (let ((sib-section (not (null (org-entry-get (point) "SECTION")))))
-        (when (eq (not (not sib-section)) (not (not is-section)))
-          (let ((o (org-entry-get (point) "TODOIST-ORDER")))
-            (when o (setq result (string-to-number o)))))))
-    result))
-
-(defun orgist--collect-direct-children (parent-level)
-  "Collect direct children at PARENT-LEVEL + 1 from point.
-Point should be on the parent heading.  Returns a list of
-\(ID ORDER IS-SECTION POINT) in buffer order for children
-that have both ID and TODOIST-ORDER properties."
-  (let ((child-level (1+ parent-level))
-        (subtree-end (orgist--subtree-end))
-        (children '()))
-    (save-excursion
-      (forward-line 1)
-      (while (re-search-forward org-outline-regexp-bol subtree-end t)
-        (let ((level (org-current-level)))
-          (cond
-           ((= level child-level)
-            (let ((id (orgist--element-id))
-                  (order-str (org-entry-get (point) "TODOIST-ORDER"))
-                  (sec (not (null (org-entry-get (point) "SECTION")))))
-              (when (and id order-str)
-                (push (list id (string-to-number order-str) sec (point))
-                      children))))
-           ;; Skip deeper levels
-           ((> level child-level) nil)
-           ;; Stop if we reach same or higher level
-           ((< level child-level) (goto-char subtree-end))))))
-    (nreverse children)))
-
-(defun orgist--position-aware-order ()
-  "Return the effective order of the heading at point.
-Reads TODOIST-ORDER and checks whether the heading's rank among
-its same-type siblings (by buffer position) matches the rank
-implied by TODOIST-ORDER values.  When they differ, the user has
-moved the heading and a new order value is computed.
-Collects siblings by scanning the parent's direct children
-rather than using `org-get-previous-sibling' (which has edge
-cases with parent boundaries)."
-  (let ((stored-str (org-entry-get (point) "TODOIST-ORDER")))
-    (when stored-str
-      (let* ((stored (string-to-number stored-str))
-             (is-section (not (null (org-entry-get (point) "SECTION"))))
-             (my-id (orgist--element-id))
-             ;; Go to parent and collect children
-             (parent-level (save-excursion
-                             (if (org-up-heading-safe) (org-current-level) 0)))
-             (all-children (save-excursion
-                             (if (> parent-level 0)
-                                 (progn (org-up-heading-safe)
-                                        (orgist--collect-direct-children parent-level))
-                               ;; Top-level: scan from buffer start
-                               (goto-char (point-min))
-                               (orgist--collect-direct-children 0))))
-             ;; Filter to same type (items vs sections)
-             (siblings (seq-filter
-                        (lambda (c) (eq (nth 2 c) is-section))
-                        all-children)))
-        ;; Find this element's rank in buffer order vs order-sorted rank
-        (let* ((buffer-rank (cl-position my-id siblings
-                                         :key #'car :test #'equal))
-               (order-sorted (sort siblings :key #'cadr))
-               (order-rank (cl-position my-id order-sorted
-                                        :key #'car :test #'equal)))
-          (if (or (null buffer-rank) (null order-rank)
-                  (= buffer-rank order-rank))
-              stored
-            ;; Ranks differ — compute new order from buffer neighbors
-            (let* ((prev-sib (when (> buffer-rank 0)
-                               (nth (1- buffer-rank) siblings)))
-                   (next-sib (when (< buffer-rank (1- (length siblings)))
-                               (nth (1+ buffer-rank) siblings)))
-                   (prev-order (when prev-sib (nth 1 prev-sib)))
-                   (next-order (when next-sib (nth 1 next-sib))))
-              (cond
-               ((and prev-order next-order (< prev-order next-order))
-                (let ((mid (+ prev-order (/ (- next-order prev-order) 2))))
-                  (if (< prev-order mid next-order)
-                      mid
-                    (1+ prev-order))))
-               (prev-order (1+ prev-order))
-               (next-order (max 0 (1- next-order)))
-               (t stored)))))))))
-
 (defun orgist-element-local-state ()
   "Extract the current heading's state as a plist.
 Point must be on the heading.  Returns a plist with the same keys
@@ -6887,8 +7239,7 @@ as stored by `orgist-snapshot-element'."
          (duration (orgist-org-timestamp-extract-duration due))
          (description (orgist-extract-body-text))
          (parent-id (orgist--parent-element-id))
-         (order (let ((o (org-entry-get (point) "TODOIST-ORDER")))
-                  (when o (string-to-number o))))
+         (order (org-entry-get (point) "TODOIST-ORDER"))
          (section-p (not (null (org-entry-get (point) "SECTION"))))
          (archived-p (and section-p
                           (not (null (member "ARCHIVE" (cdr heading-tags))))))
@@ -7251,6 +7602,10 @@ and every other element and file is still processed."
   (unless orgist-snapshots
     (orgist-load-snapshots))
   (setq orgist--pending-stamps nil)
+  ;; Integer orders from before order keys would all read as misplaced.
+  (unless (orgist--ensure-order-keys)
+    (orgist-log 'warn "Write-back scan skipped: integer orders not yet converted to order keys")
+    (cl-return-from orgist-diff-all-elements nil))
   (let* ((due-files (orgist--modified-org-files))
          (all-org-files (orgist--project-files))
          (all-count (length all-org-files))
@@ -7305,31 +7660,10 @@ and every other element and file is still processed."
           ;; (from user edits like refile/cut-paste between files) are
           ;; replaced with current positions.
           (orgist-build-id-cache)
-          (maphash
-           (lambda (id _snapshot)
-             (condition-case err
-                 (when (orgist-find-element-by-id id)
-                   (puthash id t found-ids)
-                   (let ((diff (orgist-diff-element id)))
-                     (when diff
-                       (push (cons id diff) file-changes))))
-               (error
-                (cl-incf file-errors)
-                ;; Conservatively treat the element as present so the
-                ;; deletion pass below can't emit an item_delete for an
-                ;; element we merely failed to inspect.
-                (puthash id t found-ids)
-                (orgist-log 'warn "Diff failed for %s in %s: %s (will retry next scan)"
-                            id (file-name-nondirectory file)
-                            (error-message-string err)))))
-           orgist-snapshots)
           ;; Detect new headings, where the file's policy exposes them.
           ;; - TODO/DONE heading not bound to Todoist, no SECTION → new task.
           ;; - Level-1 non-TODO heading not bound to Todoist, no SECTION →
-          ;;   new section.  We mark it with :SECTION: t and a placeholder
-          ;;   :TODOIST-ORDER: so that subsequent diff/sibling-rank logic
-          ;;   treats it like any other section; Todoist assigns the real
-          ;;   section_order on creation, which round-trips on next pull.
+          ;;   new section, marked with :SECTION: t.
           ;; A heading counts as unbound when it has no :ID:, or only an
           ;; org-id UUID (stamped by org-store-link, org-capture or
           ;; org-linker) that no snapshot knows.  Its temporary ID goes
@@ -7370,22 +7704,13 @@ and every other element and file is still processed."
                        ((orgist--in-archived-subtree-p) nil)
                        ((and unbound (org-get-todo-state) (not section))
                         (let ((temp-id (orgist--mint-temp-id)))
-                          (push (cons temp-id 'new) file-changes)
-                          ;; A heading that had no ID at all is always
-                          ;; renumbered among its siblings; one that only
-                          ;; carried an org-id keeps an order it already has.
-                          (when (or (null org-id)
-                                    (not (org-entry-get (point) "TODOIST-ORDER")))
-                            (setq file-changes
-                                  (orgist--merge-sibling-order-changes
-                                   (orgist--assign-new-heading-order) file-changes)))))
+                          (push (cons temp-id 'new) file-changes)))
                        ((and unbound
                              (= (org-current-level) 1)
                              (not (org-get-todo-state))
                              (not section))
                         (let ((temp-id (orgist--mint-temp-id)))
                           (org-entry-put (point) "SECTION" "t")
-                          (org-entry-put (point) "TODOIST-ORDER" "0")
                           (push (cons temp-id 'new-section) file-changes)))
                        ;; Pending section: re-emit so the section actually
                        ;; gets created and any child item_move referencing
@@ -7394,17 +7719,40 @@ and every other element and file is still processed."
                         (push (cons pending 'new-section) file-changes))
                        ;; Pending task.
                        ((and pending (org-get-todo-state))
-                        (push (cons pending 'new) file-changes)
-                        (unless (org-entry-get (point) "TODOIST-ORDER")
-                          (setq file-changes
-                                (orgist--merge-sibling-order-changes
-                                 (orgist--assign-new-heading-order) file-changes))))))
+                        (push (cons pending 'new) file-changes))))
                     (end-of-line)))
               (error
                (cl-incf file-errors)
                (orgist-log 'warn "New-heading scan failed in %s: %s (will retry next scan)"
                            (file-name-nondirectory file)
-                           (error-message-string err))))))
+                           (error-message-string err)))))
+          ;; Key the headings that a new, moved or pasted heading left
+          ;; out of order, before the diff below reads the keys.
+          (condition-case err
+              (orgist--reconcile-order-keys)
+            (error
+             (cl-incf file-errors)
+             (orgist-log 'warn "Order keys failed in %s: %s (will retry next scan)"
+                         (file-name-nondirectory file)
+                         (error-message-string err))))
+          (maphash
+           (lambda (id _snapshot)
+             (condition-case err
+                 (when (orgist-find-element-by-id id)
+                   (puthash id t found-ids)
+                   (let ((diff (orgist-diff-element id)))
+                     (when diff
+                       (push (cons id diff) file-changes))))
+               (error
+                (cl-incf file-errors)
+                ;; Conservatively treat the element as present so the
+                ;; deletion pass below can't emit an item_delete for an
+                ;; element we merely failed to inspect.
+                (puthash id t found-ids)
+                (orgist-log 'warn "Diff failed for %s in %s: %s (will retry next scan)"
+                            id (file-name-nondirectory file)
+                            (error-message-string err)))))
+           orgist-snapshots))
         (setq changes (nconc file-changes changes))
         ;; Stamp bookkeeping.  SCAN-HASH is nil when the visiting
         ;; buffer had unsaved modifications — the on-disk content was
@@ -7454,13 +7802,19 @@ Returns a list of command alists with keys `type', `uuid', `args'."
          ;; section ID server-side.
          ((eq diff 'new-section)
           (orgist--at-element id nil
-            (let ((name (car (orgist-extract-heading-and-tags)))
-                  (project-id (orgist--element-id (point-min))))
+            (let* ((name (car (orgist-extract-heading-and-tags)))
+                   (project-id (orgist--element-id (point-min)))
+                   (order (org-entry-get (point) "TODOIST-ORDER"))
+                   (args (list (cons 'name name)
+                               (cons 'project_id project-id))))
+              ;; Place the section where its heading sits; Todoist
+              ;; would otherwise append it.
+              (when (orgist-order-key-valid-p order)
+                (setq args (append args (list (cons 'order_key order)))))
               (push (list (cons 'type "section_add")
                           (cons 'uuid (org-id-uuid))
                           (cons 'temp_id id)
-                          (cons 'args (list (cons 'name name)
-                                            (cons 'project_id project-id))))
+                          (cons 'args args))
                     commands))))
          ;; New element — build item_add command
          ((eq diff 'new)
@@ -7532,12 +7886,12 @@ Returns a list of command alists with keys `type', `uuid', `args'."
                   (push (cons 'description
                               (orgist-convert-description-to-markdown desc))
                         add-args)))
-              ;; Place the task where the heading sits among
-              ;; its siblings (assigned by
-              ;; `orgist--assign-new-heading-order' during the
-              ;; scan); Todoist would otherwise append it.
-              (when-let* ((order (plist-get local :order)))
-                (push (cons 'child_order order) add-args))
+              ;; Place the task where the heading sits among its
+              ;; siblings (keyed by `orgist--reconcile-order-keys'
+              ;; during the scan); Todoist would otherwise append it.
+              (let ((order (plist-get local :order)))
+                (when (orgist-order-key-valid-p order)
+                  (push (cons 'order_key order) add-args)))
               (push (list (cons 'type "item_add")
                           (cons 'uuid (org-id-uuid))
                           (cons 'temp_id id)
@@ -7559,7 +7913,8 @@ Returns a list of command alists with keys `type', `uuid', `args'."
                 (needs-move nil)
                 (needs-complete nil)
                 (complete-state nil)
-                (needs-date-complete nil))
+                (needs-date-complete nil)
+                (placement-order nil))
             ;; Collect field changes.
             (dolist (field-change diff)
               (let ((field (car field-change))
@@ -7685,9 +8040,8 @@ Returns a list of command alists with keys `type', `uuid', `args'."
                   (:parent-id
                    (setq needs-move t))
                   (:order
-                   ;; Order changes generate item_reorder/section_reorder
-                   ;; commands below; must not reset `needs-update' set
-                   ;; by other fields in the same diff.
+                   ;; Handled below with the commands that also
+                   ;; place the element.
                    nil)
                   (:last-repeat
                    ;; LAST_REPEAT newly set or updated → one instance of
@@ -7740,6 +8094,25 @@ Returns a list of command alists with keys `type', `uuid', `args'."
                            commands)))
                   (:section-p nil)
                   (:notes nil)))) ; handled separately below
+            ;; Place the element where its heading sits.  Todoist puts a
+            ;; moved task, a reopened one and an unarchived section last
+            ;; among their siblings, so their key follows those commands
+            ;; even when it did not change; any other new key goes with
+            ;; the update.
+            (let* ((archived-diff (assq :archived-p diff))
+                   (replaced (or needs-move
+                                 (and needs-complete (not complete-state))
+                                 (and archived-diff (not (cddr archived-diff)))))
+                   (order (if (assq :order diff)
+                              (cddr (assq :order diff))
+                            (when replaced
+                              (orgist--at-element id nil
+                                (org-entry-get (point) "TODOIST-ORDER"))))))
+              (when (orgist-order-key-valid-p order)
+                (if replaced
+                    (setq placement-order order)
+                  (push (cons 'order_key order) update-args)
+                  (setq needs-update t))))
             ;; If last-repeat triggered date-complete, suppress item_update
             ;; when the only remaining update-arg is the id.
             (when (and needs-date-complete
@@ -7827,24 +8200,14 @@ Returns a list of command alists with keys `type', `uuid', `args'."
                             (cons 'args (list (cons 'id id)
                                               (cons move-key new-parent))))
                       commands)))
-            ;; Emit reorder command when order changed
-            (when (assq :order diff)
-              (let* ((order-diff (assq :order diff))
-                     (new-order (cddr order-diff))
-                     (is-section (plist-get snapshot :section-p)))
-                (push (list (cons 'type (if is-section
-                                            "section_reorder"
-                                          "item_reorder"))
-                            (cons 'uuid (org-id-uuid))
-                            (cons 'args
-                                  (if is-section
-                                      (list (cons 'sections
-                                                  (vector (list (cons 'id id)
-                                                                (cons 'section_order new-order)))))
-                                    (list (cons 'items
-                                                (vector (list (cons 'id id)
-                                                              (cons 'child_order new-order))))))))
-                      commands)))
+            (when placement-order
+              (push (list (cons 'type (if (plist-get snapshot :section-p)
+                                          "section_update"
+                                        "item_update"))
+                          (cons 'uuid (org-id-uuid))
+                          (cons 'args (list (cons 'id id)
+                                            (cons 'order_key placement-order))))
+                    commands))
             ;; Emit attachment commands when files changed.
             ;; Use multiset (consume-one) comparison so duplicate filenames
             ;; in old-files or new-files are each matched at most once.
@@ -8236,10 +8599,10 @@ the correct baseline."
            ('due (setq keys (append '(:due :due-string) keys)))
            ('deadline (push :deadline keys))
            ('duration (push :duration keys))
-           ('description (push :description keys))))
+           ('description (push :description keys))
+           ('order_key (push :order keys))))
        keys))
     ("item_move" '(:parent-id))
-    ((or "item_reorder" "section_reorder") '(:order))
     ((or "item_complete" "item_uncomplete") '(:checked))
     ;; item_close completes a recurring instance; the buffer date is
     ;; refreshed from Todoist before this merge runs.
@@ -8260,11 +8623,7 @@ for note_add commands instead of a content fingerprint."
            (args (alist-get 'args cmd))
            (id (or (alist-get 'id args)
                    ;; item_add has no id in args — use temp_id from cmd
-                   (alist-get 'temp_id cmd)
-                   ;; item_reorder/section_reorder: ID nested in items[0]/sections[0]
-                   (when-let* ((vec (or (alist-get 'items args)
-                                        (alist-get 'sections args))))
-                     (alist-get 'id (aref vec 0))))))
+                   (alist-get 'temp_id cmd))))
       (when id
         (cond
          ;; Deletion — remove snapshot so it won't be re-detected
@@ -8999,8 +9358,6 @@ Automatically chunks into 90-day windows to stay within the API's
   "Normalize a completed task alist for `orgist-update-elements'.
 Maps REST API field names to Sync API names and ensures checked=t."
   (let ((normalized (copy-alist task)))
-    (unless (assq 'child_order normalized)
-      (push (cons 'child_order (or (alist-get 'order normalized) 0)) normalized))
     (unless (assq 'added_at normalized)
       (push (cons 'added_at (alist-get 'created_at normalized)) normalized))
     (setf (alist-get 'checked normalized) t)
@@ -9048,7 +9405,7 @@ Returns `inserted', `updated', or nil if the parent was not found."
          (project-id (alist-get 'project_id normalized))
          (section-id (alist-get 'section_id normalized))
          (parent-id (alist-get 'parent_id normalized))
-         (order (or (alist-get 'child_order normalized) 0))
+         (order (alist-get 'order_key normalized))
          (project-buffer (orgist-get-project-buffer project-id)))
     (if (not project-buffer)
         (progn
@@ -9063,8 +9420,8 @@ Returns `inserted', `updated', or nil if the parent was not found."
                        (progn
                          (goto-char existing)
                          (orgist-update-element normalized)
-                         (org-set-property "TODOIST-ORDER"
-                                           (number-to-string order))
+                         (when order
+                           (org-set-property "TODOIST-ORDER" order))
                          'updated)
                      ;; New task — find parent, falling back through
                      ;; parent → section → project
@@ -9076,8 +9433,8 @@ Returns `inserted', `updated', or nil if the parent was not found."
                              (goto-char parent-point)
                              (orgist-insert-element normalized)
                              (orgist-update-element normalized t)
-                             (org-set-property "TODOIST-ORDER"
-                                               (number-to-string order))
+                             (when order
+                               (org-set-property "TODOIST-ORDER" order))
                              'inserted)
                          nil)))))))
           (orgist--save-buffer)

@@ -31,13 +31,13 @@
 * TODO Keep
 :PROPERTIES:
 :ID:       T1
-:TODOIST-ORDER: 0
+:TODOIST-ORDER: a0
 :END:
 
 * TODO Doomed
 :PROPERTIES:
 :ID:       T2
-:TODOIST-ORDER: 1
+:TODOIST-ORDER: a1
 :END:
 
 Doomed description.
@@ -53,7 +53,7 @@ Only in org.
 ** TODO Sub task
 :PROPERTIES:
 :ID:       T3
-:TODOIST-ORDER: 0
+:TODOIST-ORDER: a0
 :END:
 ")
 
@@ -66,7 +66,7 @@ Only in org.
 * TODO Elsewhere
 :PROPERTIES:
 :ID:       T4
-:TODOIST-ORDER: 0
+:TODOIST-ORDER: a0
 :END:
 ")
 
@@ -118,7 +118,7 @@ DIR is bound to the directory.  Saves are deferred, as during a pull."
   (append more
           `((id . ,id) (content . ,content) (description . "")
             (project_id . "PROJ1") (section_id . nil) (parent_id . nil)
-            (checked . nil) (priority . 1) (labels . []) (child_order . 0)
+            (checked . nil) (priority . 1) (labels . []) (child_order . 0) (order_key . "a0")
             (added_at . "2026-01-01T10:00:00Z"))))
 
 (ert-deftest orgist-safety/remote-task-deletion-is-journaled ()

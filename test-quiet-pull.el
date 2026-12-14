@@ -30,7 +30,7 @@
 * TODO Keep
 :PROPERTIES:
 :ID:       T1
-:TODOIST-ORDER: 0
+:TODOIST-ORDER: a0
 :END:
 ")
 
@@ -83,7 +83,7 @@ History is on.  Buffers visiting the files are killed afterwards."
   "A Todoist item alist for task ID with CONTENT in project PROJ1."
   `((id . ,id) (content . ,content) (description . "")
     (project_id . "PROJ1") (section_id . nil) (parent_id . nil)
-    (checked . nil) (priority . 1) (labels . []) (child_order . 0)
+    (checked . nil) (priority . 1) (labels . []) (child_order . 0) (order_key . "a0")
     (added_at . "2026-01-01T10:00:00Z")))
 
 (defun orgist-quiet-test--cycle (response)

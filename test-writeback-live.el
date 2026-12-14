@@ -11,6 +11,9 @@
 ;; Description: sub-headings travel in the description, an org-id on a
 ;; sub-heading pushes nothing and survives an unrelated remote edit, and
 ;; a remote description edit rebuilds the body.
+;; Order: tasks written, inserted and moved here take keys between their
+;; neighbours' in Todoist, no other task changes, and a task moved in
+;; Todoist moves here.
 
 (add-to-list 'load-path
              (expand-file-name "~/.emacs.d/elpaca/builds/request"))
@@ -234,6 +237,86 @@ success, or nil on error."
       (orgist-live--check (string-match-p "Edited note\\." journal)
                           "the journal holds the replaced text verbatim"))))
 
+(defun orgist-live--sync-commands (commands)
+  "Send COMMANDS to the Sync API; return non-nil when every one succeeds."
+  (let (ok)
+    (request "https://api.todoist.com/api/v1/sync"
+      :type "POST" :sync t :parser 'json-read
+      :headers `(("Authorization" . ,(format "Bearer %s" orgist-bearer-token)))
+      :data `(("commands" . ,(json-encode commands)))
+      :success (cl-function
+                (lambda (&key data &allow-other-keys)
+                  (setq ok (seq-every-p (lambda (status) (equal (cdr status) "ok"))
+                                        (alist-get 'sync_status data))))))
+    ok))
+
+(defun orgist-live--key (id)
+  "Return the order key Todoist holds for task ID."
+  (alist-get 'order_key (orgist-live--api "GET" id)))
+
+(defun orgist-live--local-key (title)
+  "Return the TODOIST-ORDER of the task heading TITLE."
+  (with-current-buffer (orgist-live--buffer)
+    (save-excursion
+      (when (orgist-live--goto title)
+        (org-entry-get (point) "TODOIST-ORDER")))))
+
+(defun orgist-live--order (stamp)
+  (let* ((a (format "orgist live order %s A" stamp))
+         (b (format "orgist live order %s B" stamp))
+         (c (format "orgist live order %s C" stamp))
+         (d (format "orgist live order %s D" stamp))
+         ids keys)
+    (message "--- Order ---")
+    (orgist-live--append (concat "* TODO " a "\n* TODO " b "\n* TODO " c "\n"))
+    (orgist-write-back)
+    (setq ids (mapcar #'orgist-live--id-of (list a b c)))
+    (orgist-live--check (cl-every #'identity ids) "three tasks created")
+    (setq keys (mapcar #'orgist-live--key ids))
+    (orgist-live--check (equal keys (mapcar #'orgist-live--local-key (list a b c)))
+                        "Todoist holds the keys written here")
+    (orgist-live--check (equal keys (sort keys :lessp #'string<)) "the keys ascend")
+    ;; A task written between A and B.
+    (with-current-buffer (orgist-live--buffer)
+      (orgist-live--goto b)
+      (insert "* TODO " d "\n")
+      (orgist-live--save))
+    (orgist-write-back)
+    (let* ((d-id (orgist-live--id-of d))
+           (d-key (orgist-live--key d-id)))
+      (orgist-live--check (and d-key (equal d-key (orgist-live--local-key d)))
+                          "the inserted task has its key in Todoist")
+      (orgist-live--check (and d-key (string< (nth 0 keys) d-key) (string< d-key (nth 1 keys)))
+                          "the inserted task sorts between its neighbours")
+      (orgist-live--check (equal (mapcar #'orgist-live--key ids) keys)
+                          "its neighbours kept their keys"))
+    ;; C moved above A here: A D B C becomes C A D B.
+    (with-current-buffer (orgist-live--buffer)
+      (orgist-live--goto c)
+      (dotimes (_ 3) (org-move-subtree-up))
+      (orgist-live--save))
+    (orgist-write-back)
+    (orgist-live--check (string< (orgist-live--key (nth 2 ids)) (orgist-live--key (nth 0 ids)))
+                        "the moved task sorts first in Todoist")
+    (orgist-live--check (equal (list (orgist-live--key (nth 0 ids)) (orgist-live--key (nth 1 ids)))
+                               (list (nth 0 keys) (nth 1 keys)))
+                        "the tasks around it kept their keys")
+    ;; B moved in Todoist above C.
+    (orgist-live--check
+     (orgist-live--sync-commands
+      `(((type . "item_update") (uuid . ,(org-id-uuid))
+         (args (id . ,(nth 1 ids))
+               (order_key . ,(orgist-order-key-between nil (orgist-live--key (nth 2 ids))))))))
+     "remote move sent")
+    (orgist-live--pull)
+    (let ((places (with-current-buffer (orgist-live--buffer)
+                    (mapcar (lambda (title) (save-excursion (orgist-live--goto title)))
+                            (list b c a d)))))
+      (orgist-live--check (and (cl-every #'identity places) (equal places (sort places :lessp #'<)))
+                          "the pull moved the task Todoist moved"))
+    (orgist-live--check (null (with-current-buffer (orgist-live--buffer) (orgist-diff-all-elements)))
+                        "nothing pending after the pull")))
+
 (defun orgist-live--history ()
   (message "--- History ---")
   (let ((subjects (mapcar #'caddr (org-sync-safety-history-log (orgist--history)))))
@@ -254,6 +337,7 @@ success, or nil on error."
         (orgist-live--check (orgist-live--buffer) "initial pull created Orgtest.org")
         (orgist-live--identity stamp)
         (orgist-live--description stamp)
+        (orgist-live--order stamp)
         (orgist-live--history))
     (dolist (id orgist-live--created)
       (when (consp (orgist-live--api "GET" id))

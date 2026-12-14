@@ -142,7 +142,7 @@ Todoist Sync API ──► JSON parse ──► Org-Mode buffers (one file per r
 | Absolute reminder    | Active timestamp in body               |
 | Location reminder    | =REMINDER-LOC= property                 |
 | Project comment      | Pre-heading text (before first =*=)      |
-| Child order          | =TODOIST-ORDER= property                 |
+| Order among siblings | =TODOIST-ORDER= property (=order_key=)   |
 | File attachment       | =org-attach= file + =ATTACH= tag             |
 
 ** Element Identity
@@ -161,6 +161,18 @@ Titles, descriptions and comments pass through pandoc in both directions, and th
 - Pull reads GitHub Markdown, as Todoist shows it: a list may follow a paragraph line directly, and =(858) 759-6490= stays a phone number.  Smart punctuation, emoji shortcodes, dollar math, bare-URL autolinks, YAML front matter and alerts are off, so Todoist's quotes, dashes, =:tada:=, =$5= and bare URLs stay as typed.  A link target with spaces, which Todoist keeps as typed, is still read as a link, and a link inside a link's text keeps only its text.
 
 Snapshots from versions that stopped the description at the first child heading make tasks with sub-headings diff once.  The first write-back after upgrading fetches those tasks' descriptions from Todoist: where the local description is exactly what a pull produces, the snapshot is completed from Todoist and nothing is sent; only descriptions with local edits are pushed.
+
+** Sibling Order
+
+Todoist orders the open tasks under one parent, and the sections of one project, by =order_key=: a string such as =a0= or =amVT4HPE=, compared character by character.  A new key fits between any two keys, so placing one task never changes another.  =TODOIST-ORDER= holds the key.
+
+- On save, each task or section whose key no longer fits its place in the file gets a new key between its neighbours' keys.  This covers new headings and headings moved by any means: =org-move-subtree-up=, refile, sort, kill and yank, or an edit outside Emacs.  The siblings whose keys still fit keep them.
+- A new task or section is created with its key.  A moved one is sent its key in =item_update= or =section_update=.  After =item_move= or =item_uncomplete=, which put the task last in Todoist, its key is sent again.
+- On pull, a heading moves only when its new key sorts it elsewhere among its open siblings.
+- Done tasks and archived sections are out of Todoist's lists.  They keep their place and their key, and they never block a move.
+- The review shows a new key as the task it now follows, for example =after Coralie=.
+
+Files and snapshots from versions before keys held Todoist's integer =child_order=.  The first sync after the upgrade fetches Todoist's keys and converts both, once, and writes the marker file =order_keys= in =orgist-base-dir=.  A heading moved here before the upgrade keeps its place, and the next write-back sends its new key.  Any other heading whose place in the file disagrees with Todoist's order moves to Todoist's place, and the log names it.  Until the conversion succeeds, write-back and pull wait.
 
 ** Body Spacing
 
@@ -235,7 +247,7 @@ generates Todoist Sync API commands:
 - =item_complete=, =item_uncomplete= — via checked state
 - =item_move= — reparent tasks between sections/projects
 - =item_add= — new tasks created locally
-- =item_reorder=, =section_reorder= — order changes
+- =order_key= in the add and update commands: where the heading sits among its siblings (see Sibling Order)
 - =label_add= — create labels for new tags not yet in Todoist
 - =note_add= — push new logbook Notes as Todoist comments
 - =attachment_upload= / =attachment_delete= — file attachment sync via REST API
@@ -432,13 +444,13 @@ commands with a =project_id= target.
 | Sole writer       | =./test-run.sh sole-writer=       |    24 | Subprocess syncs on a staged copy; edit during a sync |
 | Cross-project     | =./test-run.sh move=              |    11 | Cross-project task moves             |
 | State log         | =./test-run.sh state-log=         |    12 | Completion timestamps, reopen, repeats |
-| Archived          | =./test-run.sh archived=          |    21 | Archived sections, order sync        |
+| Archived          | =./test-run.sh archived=          |    19 | Archived sections, order sync        |
 | Completed         | =./test-run.sh completed=         |    14 | Completed tasks pull and retry       |
 | Metadata          | =./test-run.sh metadata=          |    18 | Non-Todoist property preservation    |
-| New features      | =./test-run.sh features=          |   100 | Timezone, duration, labels, etc.     |
+| New features      | =./test-run.sh features=          |   101 | Timezone, duration, labels, etc.     |
 | Attachments       | =./test-run.sh attachments=       |    52 | ATTACH tag, pull/push, diff, confirm |
-| ERT regression    | =./test-run.sh ert=               |   131 | Identity, ordering, spacing, log notes, guards, review, seams |
-| Live write-back   | =./test-run.sh live-writeback=    |    27 | Real API identity, description and safety-net round trips (needs token) |
+| ERT regression    | =./test-run.sh ert=               |   195 | Identity, ordering, spacing, log notes, guards, review, seams |
+| Live write-back   | =./test-run.sh live-writeback=    |    38 | Real API identity, description, order and safety-net round trips (needs token) |
 | Live attachments  | =./test-run.sh live-attachments=  |    19 | Real API attachment CRUD (needs token) |
 
 ** Offline Replay (no API token needed)
@@ -491,7 +503,7 @@ back to =pass show todoist/api-token=.
 - [X] Auto-pull on timer or buffer switch — =orgist-auto-pull-interval=
 - [X] Timezone-aware date conversion
 - [X] Duration write-back (time ranges)
-- [X] Order sync (=item_reorder=, =section_reorder=)
+- [X] Order sync (=order_key=: one command per placed task)
 - [X] Expanded sync resources (labels, reminders, collaborators, user)
 - [X] Collaborator name resolution (=ASSIGNEE= property)
 - [X] Reminders (relative, absolute, location)

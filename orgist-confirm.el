@@ -40,6 +40,7 @@
 (declare-function orgist--same-description-p "orgist" (a b))
 (declare-function orgist--fetch-element "orgist" (id section-p))
 (declare-function orgist-take-remote-element "orgist" (id element))
+(declare-function orgist--order-position-labels "orgist" ())
 (declare-function orgist--history-checkpoint "orgist" (subject &optional body))
 (defvar orgist-snapshots)
 (defvar orgist-sync-mutex)
@@ -204,8 +205,6 @@ Todoist without Todoist having changed."
   (let ((args (alist-get 'args cmd)))
     (or (alist-get 'id args)
         (alist-get 'item_id args)
-        (when-let* ((vec (or (alist-get 'items args) (alist-get 'sections args))))
-          (alist-get 'id (aref vec 0)))
         (when (member (alist-get 'type cmd) '("item_add" "section_add"))
           (alist-get 'temp_id cmd)))))
 
@@ -253,6 +252,15 @@ state, REMOTE its live state or nil, LOC its (PROJECT BUFFER . POS)."
          ((eq field :notes)
           (dolist (note (if loc (orgist-confirm--new-notes (cadr loc) (cddr loc) old) nil))
             (push (list :name "note" :new note) fields)))
+         ;; Keys mean nothing to a reader: show the neighbours instead.
+         ((eq field :order)
+          (let ((labels (when loc
+                          (with-current-buffer (cadr loc)
+                            (save-excursion
+                              (goto-char (cddr loc))
+                              (orgist--order-position-labels))))))
+            (push (list :name "position" :old (car labels) :new (cdr labels))
+                  fields)))
          (t
           (when (and remote (memq field orgist-confirm--remote-fields))
             (when (orgist-confirm--remote-changed-p field remote snapshot)

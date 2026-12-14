@@ -33,7 +33,7 @@
 * TODO Parent
 :PROPERTIES:
 :ID:       T1
-:TODOIST-ORDER: 0
+:TODOIST-ORDER: a0
 :END:
 Parent notes.
 
@@ -43,13 +43,13 @@ Some text.
 ** DONE Step one
 :PROPERTIES:
 :ID:       C1
-:TODOIST-ORDER: 0
+:TODOIST-ORDER: a0
 :END:
 
 ** TODO Step two
 :PROPERTIES:
 :ID:       C2
-:TODOIST-ORDER: 1
+:TODOIST-ORDER: a1
 :END:
 "
   "A project holding a task with a description sub-heading and two subtasks.")

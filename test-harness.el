@@ -313,7 +313,7 @@ ORIG-FN is the original `request', URL is the endpoint, ARGS are kwargs."
                      (project_id . "mock-inbox")
                      (section_id . nil)
                      (parent_id . nil)
-                     (child_order . 0)
+                     (child_order . 0) (order_key . "a0")
                      (priority . 1)
                      (checked . :json-false)
                      (labels . [])
@@ -712,7 +712,7 @@ cross-file move (Hub->Child), verifying the old copy is deleted each time."
                         (project_id . ,work-project-id)
                         (section_id . nil)
                         (parent_id . nil)
-                        (child_order . 999)
+                        (child_order . 999) (order_key . "b00")
                         (checked . :json-false)
                         (priority . 1)
                         (description . "")
@@ -767,7 +767,7 @@ cross-file move (Hub->Child), verifying the old copy is deleted each time."
                         (project_id . ,childcare-project-id)
                         (section_id . nil)
                         (parent_id . nil)
-                        (child_order . 999)
+                        (child_order . 999) (order_key . "b00")
                         (checked . :json-false)
                         (priority . 1)
                         (description . "")
@@ -908,7 +908,7 @@ idempotency (no DONE->DONE), reopen, and recurring repeats."
                           (project_id . ,project-id)
                           (section_id . nil)
                           (parent_id . nil)
-                          (child_order . 1)
+                          (child_order . 1) (order_key . "a1")
                           (priority . 1)
                           (description . "")
                           ,@extra))
@@ -1757,14 +1757,14 @@ Creates synthetic Todoist data and verifies exact formatting of:
                      (name . "FmtTest")
                      (parent_id . nil)
                      (is_deleted . :json-false)
-                     (child_order . 0)))
+                     (child_order . 0) (order_key . "a0")))
           ;; Task 1: Simple task, no description, no schedule
           (task-simple '((id . "fmt-task-1")
                          (content . "Simple task")
                          (project_id . "fmt-proj-1")
                          (section_id . nil)
                          (parent_id . nil)
-                         (child_order . 0)
+                         (child_order . 0) (order_key . "a0")
                          (priority . 1)
                          (checked . :json-false)
                          (labels . [])
@@ -1779,7 +1779,7 @@ Creates synthetic Todoist data and verifies exact formatting of:
                             (project_id . "fmt-proj-1")
                             (section_id . nil)
                             (parent_id . nil)
-                            (child_order . 1)
+                            (child_order . 1) (order_key . "a1")
                             (priority . 3)
                             (checked . :json-false)
                             (labels . [])
@@ -1794,7 +1794,7 @@ Creates synthetic Todoist data and verifies exact formatting of:
                             (project_id . "fmt-proj-1")
                             (section_id . nil)
                             (parent_id . nil)
-                            (child_order . 2)
+                            (child_order . 2) (order_key . "a2")
                             (priority . 1)
                             (checked . :json-false)
                             (labels . ["Health"])
@@ -1813,7 +1813,7 @@ Creates synthetic Todoist data and verifies exact formatting of:
                            (project_id . "fmt-proj-1")
                            (section_id . nil)
                            (parent_id . nil)
-                           (child_order . 3)
+                           (child_order . 3) (order_key . "a3")
                            (priority . 2)
                            (checked . :json-false)
                            (labels . [])
@@ -1832,7 +1832,7 @@ Creates synthetic Todoist data and verifies exact formatting of:
                          (project_id . "fmt-proj-1")
                          (section_id . nil)
                          (parent_id . nil)
-                         (child_order . 4)
+                         (child_order . 4) (order_key . "a4")
                          (priority . 1)
                          (checked . :json-false)
                          (labels . [])
@@ -1846,7 +1846,7 @@ Creates synthetic Todoist data and verifies exact formatting of:
                         (project_id . "fmt-proj-1")
                         (section_id . nil)
                         (parent_id . "fmt-task-5")
-                        (child_order . 0)
+                        (child_order . 0) (order_key . "a0")
                         (priority . 1)
                         (checked . :json-false)
                         (labels . [])
@@ -1861,7 +1861,7 @@ Creates synthetic Todoist data and verifies exact formatting of:
                           (project_id . "fmt-proj-1")
                           (section_id . nil)
                           (parent_id . nil)
-                          (child_order . 5)
+                          (child_order . 5) (order_key . "a5")
                           (priority . 1)
                           (checked . :json-false)
                           (labels . [])
@@ -1878,14 +1878,14 @@ Creates synthetic Todoist data and verifies exact formatting of:
           (section-1 '((id . "fmt-section-1")
                        (name . "Test section")
                        (project_id . "fmt-proj-1")
-                       (section_order . 1)))
+                       (section_order . 1) (order_key . "a1")))
           ;; Task 8: Inside section
           (task-in-section '((id . "fmt-task-8")
                              (content . "Task in section")
                              (project_id . "fmt-proj-1")
                              (section_id . "fmt-section-1")
                              (parent_id . nil)
-                             (child_order . 0)
+                             (child_order . 0) (order_key . "a0")
                              (priority . 1)
                              (checked . :json-false)
                              (labels . [])
@@ -1900,7 +1900,7 @@ Creates synthetic Todoist data and verifies exact formatting of:
                                (project_id . "fmt-proj-1")
                                (section_id . nil)
                                (parent_id . nil)
-                               (child_order . 8)
+                               (child_order . 8) (order_key . "a8")
                                (priority . 3)
                                (checked . :json-false)
                                (labels . [])
@@ -3244,13 +3244,13 @@ order sync, and note_count optimization."
                      (name . "RemTest")
                      (parent_id . nil)
                      (is_deleted . :json-false)
-                     (child_order . 0)))
+                     (child_order . 0) (order_key . "a0")))
           (task '((id . "rem-task-1")
                   (content . "Reminder task")
                   (project_id . "rem-proj-1")
                   (section_id . nil)
                   (parent_id . nil)
-                  (child_order . 0)
+                  (child_order . 0) (order_key . "a0")
                   (priority . 1)
                   (checked . :json-false)
                   (labels . [])
@@ -3353,13 +3353,13 @@ order sync, and note_count optimization."
                       (name . "LblRm")
                       (parent_id . nil)
                       (is_deleted . :json-false)
-                      (child_order . 0)))
+                      (child_order . 0) (order_key . "a0")))
            (task-with `((id . "lblrm-task-1")
                         (content . "Task with label")
                         (project_id . "lblrm-proj-1")
                         (section_id . nil)
                         (parent_id . nil)
-                        (child_order . 0)
+                        (child_order . 0) (order_key . "a0")
                         (priority . 1)
                         (checked . :json-false)
                         (labels . ["Housekeeper"])
@@ -3371,7 +3371,7 @@ order sync, and note_count optimization."
                            (project_id . "lblrm-proj-1")
                            (section_id . nil)
                            (parent_id . nil)
-                           (child_order . 0)
+                           (child_order . 0) (order_key . "a0")
                            (priority . 1)
                            (checked . :json-false)
                            (labels . [])
@@ -3459,13 +3459,13 @@ order sync, and note_count optimization."
                       (name . "RecTest")
                       (parent_id . nil)
                       (is_deleted . :json-false)
-                      (child_order . 0)))
+                      (child_order . 0) (order_key . "a0")))
            (task '((id . "rec-task-1")
                    (content . "Anchored weekly task")
                    (project_id . "rec-proj-1")
                    (section_id . nil)
                    (parent_id . nil)
-                   (child_order . 0)
+                   (child_order . 0) (order_key . "a0")
                    (priority . 1)
                    (checked . :json-false)
                    (labels . [])
@@ -3511,13 +3511,13 @@ order sync, and note_count optimization."
                       (name . "DSTest")
                       (parent_id . nil)
                       (is_deleted . :json-false)
-                      (child_order . 0)))
+                      (child_order . 0) (order_key . "a0")))
            (task '((id . "dst-task-1")
                    (content . "Recurring task")
                    (project_id . "dst-proj-1")
                    (section_id . nil)
                    (parent_id . nil)
-                   (child_order . 0)
+                   (child_order . 0) (order_key . "a0")
                    (priority . 1)
                    (checked . :json-false)
                    (labels . [])
@@ -3567,12 +3567,12 @@ order sync, and note_count optimization."
                       (name . "CRCTest")
                       (parent_id . nil)
                       (is_deleted . :json-false)
-                      (child_order . 0)))
+                      (child_order . 0) (order_key . "a0")))
            (task '((id . "crc-task-1")
                    (content . "Complete+retype task")
                    (project_id . "crc-proj-1")
                    (section_id . nil) (parent_id . nil)
-                   (child_order . 0) (priority . 1)
+                   (child_order . 0) (order_key . "a0") (priority . 1)
                    (checked . :json-false) (labels . [])
                    (due . ((date . "2026-05-08")
                            (is_recurring . t)
@@ -3622,12 +3622,12 @@ order sync, and note_count optimization."
                      (alist-get 'date due)))))))
 
     ;; ============================================================
-    ;; 6. Order sync (item_reorder command)
+    ;; 6. Order sync (order_key in item_update)
     ;; ============================================================
     (message "")
     (message "--- Test group: Order sync ---")
 
-    ;; Use RemTest: change the TODOIST-ORDER property to trigger reorder
+    ;; Use RemTest: change the TODOIST-ORDER key to trigger a placement
     (let* ((org-file (expand-file-name "RemTest.org" runtime-dir))
            (buf (find-file-noselect org-file)))
       (with-current-buffer buf
@@ -3641,22 +3641,23 @@ order sync, and note_count optimization."
         (orgist-build-id-cache)
         ;; Change order
         (goto-char (orgist-find-element-by-id "rem-task-1"))
-        (org-entry-put (point) "TODOIST-ORDER" "99")
+        (org-entry-put (point) "TODOIST-ORDER" "a5")
         ;; Diff and check
         (let* ((changes (orgist-diff-all-elements))
                (commands (orgist-changes-to-commands changes))
-               (reorder-cmds (seq-filter
-                              (lambda (c) (equal (alist-get 'type c) "item_reorder"))
-                              commands)))
+               (updates (seq-filter
+                         (lambda (c) (equal (alist-get 'type c) "item_update"))
+                         commands)))
+          (orgist-test-assert-equal
+           1 (length updates)
+           "Order sync: one item_update generated")
+          (orgist-test-assert-equal
+           "a5" (alist-get 'order_key (alist-get 'args (car updates)))
+           "Order sync: item_update carries the order key")
           (orgist-test-assert
-           (>= (length reorder-cmds) 1)
-           (format "Order sync: item_reorder command generated (%d)" (length reorder-cmds)))
-          (when reorder-cmds
-            (let* ((args (alist-get 'args (car reorder-cmds)))
-                   (items (alist-get 'items args)))
-              (orgist-test-assert
-               items
-               "Order sync: reorder has items array"))))))
+           (not (seq-find (lambda (c) (string-suffix-p "_reorder" (alist-get 'type c)))
+                          commands))
+           "Order sync: no deprecated reorder command"))))
 
     ;; ============================================================
     ;; 7. note_count optimization
@@ -4056,7 +4057,7 @@ order sync, and note_count optimization."
                     :labels '("SelfCare")
                     :due nil :deadline nil :duration nil
                     :description "" :parent-id "proj-1"
-                    :order 0 :section-p nil)
+                    :order "a0" :section-p nil)
               orgist-snapshots)
      ;; Manually construct a label change diff (added "Hire" tag)
      (let* ((changes (list (cons "tag-task-1"
@@ -4291,7 +4292,7 @@ org file has:
                      (name . "EncTest")
                      (parent_id . nil)
                      (is_deleted . :json-false)
-                     (child_order . 0)))
+                     (child_order . 0) (order_key . "a0")))
           ;; Task 1: accented chars in content and description
           (task-accents
            `((id . "enc-task-1")
@@ -4299,7 +4300,7 @@ org file has:
              (project_id . "enc-proj-1")
              (section_id . nil)
              (parent_id . nil)
-             (child_order . 0)
+             (child_order . 0) (order_key . "a0")
              (priority . 1)
              (checked . :json-false)
              (labels . [])
@@ -4315,7 +4316,7 @@ org file has:
              (project_id . "enc-proj-1")
              (section_id . nil)
              (parent_id . nil)
-             (child_order . 1)
+             (child_order . 1) (order_key . "a1")
              (priority . 1)
              (checked . :json-false)
              (labels . [])
@@ -4331,7 +4332,7 @@ org file has:
              (project_id . "enc-proj-1")
              (section_id . nil)
              (parent_id . nil)
-             (child_order . 2)
+             (child_order . 2) (order_key . "a2")
              (priority . 1)
              (checked . :json-false)
              (labels . [])
@@ -4602,7 +4603,7 @@ org file has:
                          (project_id . "rt-proj")
                          (section_id . nil)
                          (parent_id . nil)
-                         (child_order . 0)
+                         (child_order . 0) (order_key . "a0")
                          (priority . 1)
                          (checked . :json-false)
                          (labels . [])
@@ -4719,13 +4720,13 @@ org file has:
                         (name . "PdcTest")
                         (parent_id . nil)
                         (is_deleted . :json-false)
-                        (child_order . 0)))
+                        (child_order . 0) (order_key . "a0")))
              (task `((id . "pdc-task-1")
                      (content . ,(concat "F" (string #xe9) "te"))
                      (project_id . "pdc-proj-1")
                      (section_id . nil)
                      (parent_id . nil)
-                     (child_order . 0)
+                     (child_order . 0) (order_key . "a0")
                      (priority . 1)
                      (checked . :json-false)
                      (labels . [])
@@ -4972,13 +4973,13 @@ children."
                      (name . "AttachTest")
                      (parent_id . nil)
                      (is_deleted . :json-false)
-                     (child_order . 0)))
+                     (child_order . 0) (order_key . "a0")))
           (task-basic '((id . "att-task-1")
                         (content . "Task with attachment")
                         (project_id . "att-proj-1")
                         (section_id . nil)
                         (parent_id . nil)
-                        (child_order . 0)
+                        (child_order . 0) (order_key . "a0")
                         (priority . 1)
                         (checked . :json-false)
                         (labels . ["Work" "Urgent"])
@@ -4992,7 +4993,7 @@ children."
                         (project_id . "att-proj-1")
                         (section_id . nil)
                         (parent_id . nil)
-                        (child_order . 1)
+                        (child_order . 1) (order_key . "a1")
                         (priority . 1)
                         (checked . :json-false)
                         (labels . [])
@@ -5060,7 +5061,7 @@ children."
                                   (project_id . "att-proj-1")
                                   (section_id . nil)
                                   (parent_id . nil)
-                                  (child_order . 0)
+                                  (child_order . 0) (order_key . "a0")
                                   (priority . 1)
                                   (checked . :json-false)
                                   (labels . ["NewLabel"])
@@ -5949,7 +5950,7 @@ Phase 5: Re-pull (no duplicates)"
 CLOSED: [2026-03-17 Tue 12:43]
 :PROPERTIES:
 :ID: meta-task-1
-:TODOIST-ORDER: 1
+:TODOIST-ORDER: a1
 :ETag: \"3547014421947454\"
 :LOCATION: Example Store, 123 Example St, Example City, CA 00000, USA
 :calendar-id: test@example.com
@@ -5963,7 +5964,7 @@ CLOSED: [2026-03-17 Tue 12:43]
 ** TODO Plain task
 :PROPERTIES:
 :ID: meta-task-2
-:TODOIST-ORDER: 2
+:TODOIST-ORDER: a2
 :END:
 
 "))
@@ -6049,7 +6050,7 @@ CLOSED: [2026-03-17 Tue 12:43]
         (message "--- Phase 5: Write path ---")
         ;; Set up a snapshot for meta-task-1
         (puthash "meta-task-1"
-                 (list :content "Pick up iphone" :section-p nil :order 1)
+                 (list :content "Pick up iphone" :section-p nil :order "a1")
                  orgist-snapshots)
         (let ((orgist-write-back-dry-run nil)
               (orgist-bearer-token "test-token"))
@@ -6067,7 +6068,7 @@ CLOSED: [2026-03-17 Tue 12:43]
         (message "")
         (message "--- Phase 6: No metadata for plain task ---")
         (puthash "meta-task-2"
-                 (list :content "Plain task" :section-p nil :order 2)
+                 (list :content "Plain task" :section-p nil :order "a2")
                  orgist-snapshots)
         (let ((orgist-write-back-dry-run nil)
               (orgist-bearer-token "test-token"))
@@ -6205,20 +6206,22 @@ CLOSED: [2026-03-17 Tue 12:43]
                   commands)
          "Archive: produces section_archive command"))))
 
-  ;; Phase 5: Combined edit + reorder on the same task.
+  ;; Phase 5: Combined edit + new order key on the same task.
   ;; Regression: the :order branch in `orgist-changes-to-commands' used
   ;; to reset `needs-update', silently dropping the item_update whenever
-  ;; the same save also moved/reordered the task.  And
+  ;; the same save also moved the task.  And
   ;; `orgist-update-snapshots-from-local' used to advance the FULL local
-  ;; state for move/reorder commands, baking the dropped edits into the
-  ;; snapshot as undetectable drift.
+  ;; state for move commands, baking the dropped edits into the
+  ;; snapshot as undetectable drift.  The key now rides in the same
+  ;; item_update, and a command advances only the fields it carries.
   (message "")
-  (message "--- Phase 5: Combined edit + reorder ---")
+  (message "--- Phase 5: Combined edit + new order key ---")
   (let ((task-id
          (catch 'found
            (maphash (lambda (id snap)
                       (when (and (not (plist-get snap :section-p))
                                  (not (plist-get snap :archived-p))
+                                 (orgist-order-key-valid-p (plist-get snap :order))
                                  (orgist-find-element-by-id id)
                                  (null (orgist-diff-element id)))
                         (throw 'found id)))
@@ -6228,17 +6231,18 @@ CLOSED: [2026-03-17 Tue 12:43]
                         "Combined: found a clean task to edit")
     (when task-id
       (let* ((old-snap (gethash task-id orgist-snapshots))
-             (old-content (plist-get old-snap :content)))
+             (old-content (plist-get old-snap :content))
+             (key (plist-get old-snap :order)))
         ;; Rename the heading in the buffer.
         (save-excursion
           (goto-char (orgist-find-element-by-id task-id))
-          (org-edit-headline "Combined edit and reorder"))
-        ;; Force an :order diff by skewing the snapshot's stored order.
+          (org-edit-headline "Combined edit and new key"))
+        ;; Force an :order diff by skewing the snapshot's stored key.
         (let ((skewed (copy-sequence old-snap)))
-          (plist-put skewed :order (+ 100 (or (plist-get skewed :order) 0)))
+          (plist-put skewed :order (concat key "V"))
           (puthash task-id skewed orgist-snapshots))
         (let* ((changes (orgist-diff-all-elements))
-               (diff (cdr (assoc task-id changes))))
+               (diff (alist-get task-id changes nil nil #'equal)))
           (orgist-test-assert (assq :content diff)
                               "Combined: :content in diff")
           (orgist-test-assert (assq :order diff)
@@ -6250,38 +6254,31 @@ CLOSED: [2026-03-17 Tue 12:43]
                                  (equal (alist-get 'id (alist-get 'args c))
                                         task-id)))
                           commands))
-                 (reorder (cl-find-if
-                           (lambda (c)
-                             (and (equal (alist-get 'type c) "item_reorder")
-                                  (equal (alist-get
-                                          'id
-                                          (aref (alist-get 'items (alist-get 'args c)) 0))
-                                         task-id)))
-                           commands)))
-            (orgist-test-assert (not (null update))
-                                "Combined: item_update emitted despite reorder")
-            (orgist-test-assert (not (null reorder))
-                                "Combined: item_reorder emitted")
-            (orgist-test-assert
-             (and update (alist-get 'content (alist-get 'args update)))
-             "Combined: item_update carries the new content")
-            ;; Advance snapshots from ONLY the reorder command (as if the
-            ;; item_update was dropped or failed): the unsent content edit
-            ;; must remain detectable, while :order advances.
-            (when reorder
-              (orgist-update-snapshots-from-local (list reorder))
-              (let ((diff2 (orgist-diff-element task-id)))
-                (orgist-test-assert
-                 (assq :content diff2)
-                 "Combined: partial advance keeps unsent :content detectable")
-                (orgist-test-assert
-                 (not (assq :order diff2))
-                 "Combined: partial advance settles :order"))
-              ;; Restore original content and snapshot for later phases.
-              (save-excursion
-                (goto-char (orgist-find-element-by-id task-id))
-                (org-edit-headline old-content))
-              (puthash task-id old-snap orgist-snapshots)))))))
+                 (args (alist-get 'args update)))
+            (orgist-test-assert (alist-get 'content args)
+                                "Combined: item_update carries the new content")
+            (orgist-test-assert-equal key (alist-get 'order_key args)
+                                      "Combined: item_update carries the order key")
+            ;; Advance snapshots from a command carrying ONLY the key (as
+            ;; if the content edit was dropped or failed): the unsent
+            ;; content edit must remain detectable, while :order advances.
+            (orgist-update-snapshots-from-local
+             (list (list (cons 'type "item_update")
+                         (cons 'uuid "order-only")
+                         (cons 'args (list (cons 'id task-id)
+                                           (cons 'order_key key))))))
+            (let ((diff2 (orgist-diff-element task-id)))
+              (orgist-test-assert
+               (assq :content diff2)
+               "Combined: partial advance keeps unsent :content detectable")
+              (orgist-test-assert
+               (not (assq :order diff2))
+               "Combined: partial advance settles :order"))
+            ;; Restore original content and snapshot for later phases.
+            (save-excursion
+              (goto-char (orgist-find-element-by-id task-id))
+              (org-edit-headline old-content))
+            (puthash task-id old-snap orgist-snapshots))))))
 
   ;; Phase 6: Fetch archived sections function
   (message "")

@@ -93,7 +93,8 @@
       "added_by_uid": "0",
       "assigned_by_uid": null,
       "responsible_uid": null,
-      "user_id": "0"
+      "user_id": "0",
+      "order_key": "a0"
     },
     {
       "id": "MoveTestTaskB02",
@@ -120,7 +121,8 @@
       "added_by_uid": "0",
       "assigned_by_uid": null,
       "responsible_uid": null,
-      "user_id": "0"
+      "user_id": "0",
+      "order_key": "a0"
     }
   ]
 }
