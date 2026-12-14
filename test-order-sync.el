@@ -582,11 +582,19 @@ PLACEMENTS is how many keys the edit may need sent."
                   (dotimes (_ (orgist-sim--random 3))
                     (push (orgist-sim--remote-edit) log)
                     (when orgist-sim--verbose (message "SIMEDIT %S" (car log))))
+                  ;; Edits here act on what is visible, as a user's do.
+                  (org-fold-show-all)
                   (dotimes (_ (orgist-sim--random 4))
                     (when-let* ((edit (orgist-sim--local-edit)))
                       (push (car edit) log)
                       (when orgist-sim--verbose (message "SIMEDIT %S" (car log)))
                       (cl-incf placements (cdr edit))))
+                  ;; Fold the buffer as a session shows it: moves must
+                  ;; not depend on what is visible.
+                  (pcase (orgist-sim--random 3)
+                    (0 (org-overview))
+                    (1 (org-content 2))
+                    (_ (org-fold-show-all)))
                   (save-buffer)
                   (let* ((commands (orgist-changes-to-commands (orgist-diff-all-elements)))
                          (keys-sent (seq-count

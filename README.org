@@ -449,7 +449,7 @@ commands with a =project_id= target.
 | Metadata          | =./test-run.sh metadata=          |    18 | Non-Todoist property preservation    |
 | New features      | =./test-run.sh features=          |   101 | Timezone, duration, labels, etc.     |
 | Attachments       | =./test-run.sh attachments=       |    52 | ATTACH tag, pull/push, diff, confirm |
-| ERT regression    | =./test-run.sh ert=               |   201 | Identity, ordering, two-sided order simulation, spacing, log notes, guards, review, seams |
+| ERT regression    | =./test-run.sh ert=               |   203 | Identity, ordering, two-sided order simulation, spacing, log notes, guards, review, seams |
 | Live write-back   | =./test-run.sh live-writeback=    |    57 | Real API identity, description, order and safety-net round trips (needs token) |
 | Live attachments  | =./test-run.sh live-attachments=  |    19 | Real API attachment CRUD (needs token) |
 

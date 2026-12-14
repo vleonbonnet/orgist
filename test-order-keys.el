@@ -347,6 +347,41 @@ buffer visiting the file."
 
 ;;; Pulls
 
+(ert-deftest orgist-order-keys/position-in-a-folded-buffer ()
+  "Moves are right with subtrees folded, and a folded subtree stays folded.
+`org-move-subtree-down' reads the visible outline; with the tasks of a
+parent shown and their drawers and bodies folded, it moved the wrong
+text (seen 2026-12-13)."
+  (dolist (style '(overlays text-properties))
+    (let ((org-fold-core-style style)
+          (body (concat ":LOGBOOK:\n- [2026-01-01 Thu 10:00] Created\n:END:\n\n"
+                        "Some body text.\n\n")))
+      (orgist-test--with-project
+          (concat "* Cars\n:PROPERTIES:\n:ID:       6p\n:END:\n\n"
+                  (orgist-test--heading "**" "TODO" "Brake" "6a" "a1") body
+                  (orgist-test--heading "**" "TODO" "Coolant" "6b" "a2") body
+                  (orgist-test--heading "***" "TODO" "Coolant check" "6b1" "a1") body
+                  (orgist-test--heading "***" "TODO" "Coolant level" "6b2" "a2") body
+                  (orgist-test--heading "***" "TODO" "Coolant color" "6b3" "a3") body
+                  (orgist-test--heading "**" "DONE" "Old" "6o" "12") body
+                  (orgist-test--heading "**" "TODO" "Transmission" "6c" "a3") body
+                  (orgist-test--heading "**" "TODO" "Wipers" "6d" "a4") body
+                  (orgist-test--heading "*" "TODO" "After" "6z" "a1"))
+        (let ((org-startup-folded 'show2levels))
+          (org-cycle-set-startup-visibility))
+        ;; Level-3 headings are hidden: a move of one used to move the
+        ;; visible task above it instead.
+        (dolist (move '(("Coolant color" . "a0") ("Coolant check" . "a4")
+                        ("Transmission" . "a0") ("Brake" . "a5") ("Coolant" . "a6")))
+          (orgist-test--goto (car move))
+          (org-entry-put (point) "TODOIST-ORDER" (cdr move))
+          (should (orgist-position-element-by-order (cdr move) 'item))
+          (should (equal (org-get-heading t t t t) (car move))))
+        (should (equal (orgist-test--titles)
+                       '("Cars" "Transmission" "Old" "Wipers" "Brake" "Coolant"
+                         "Coolant color" "Coolant level" "Coolant check" "After")))
+        (should (= 8 (how-many "^Some body text\\.$" (point-min) (point-max))))))))
+
 (ert-deftest orgist-order-keys/position-moves-only-when-out-of-place ()
   "A heading moves only when its key sorts it elsewhere among open siblings."
   (orgist-test--with-project
@@ -367,13 +402,39 @@ buffer visiting the file."
     (should (orgist-position-element-by-order nil 'item))
     (should (equal (orgist-test--titles) '("One" "Finished" "Three" "Two" "Section")))))
 
+(ert-deftest orgist-order-keys/pull-adds-a-task-under-a-folded-parent ()
+  "A task Todoist adds under a heading hidden by folding lands under it.
+`org-insert-heading' reads the visible outline: under a hidden parent
+it failed or put the task under another heading."
+  (dolist (style '(overlays text-properties))
+    (let ((org-fold-core-style style))
+      (orgist-test--with-project
+          (concat (orgist-test--heading "*" "TODO" "One" "6a" "a1")
+                  (orgist-test--heading "**" "TODO" "One child" "6a1" "a1")
+                  (orgist-test--heading "***" "TODO" "Grandchild" "6a2" "a1")
+                  (orgist-test--heading "**" "TODO" "Second child" "6a3" "a2")
+                  (orgist-test--heading "*" "TODO" "Two" "6b" "a2"))
+        (org-overview)
+        (let ((orgist--batch-save-pending (make-hash-table :test 'eq)))
+          (orgist--apply-pull
+           nil nil
+           (list `((id . "6new") (content . "Added in Todoist") (description . "")
+                   (project_id . "PROJ1") (section_id . nil) (parent_id . "6a1")
+                   (checked . :json-false) (priority . 1) (labels . [])
+                   (child_order . 0) (order_key . "a2")
+                   (added_at . "2026-01-01T10:00:00Z")))))
+        (should (equal (orgist-test--titles)
+                       '("One" "One child" "Grandchild" "Added in Todoist" "Second child" "Two")))
+        (orgist-test--goto "Added in Todoist")
+        (should (= (org-current-level) 3))))))
+
 (ert-deftest orgist-order-keys/pull-leaves-shifted-siblings-alone ()
   "A pulled sibling whose child_order shifted but whose key did not stays put."
   (orgist-test--with-project orgist-test--recurring
     (let ((orgist--batch-save-pending (make-hash-table :test 'eq))
           (moves 0))
-      (cl-letf* ((move (symbol-function 'orgist--move-subtree))
-                 ((symbol-function 'orgist--move-subtree)
+      (cl-letf* ((move (symbol-function 'orgist--move-subtree-to))
+                 ((symbol-function 'orgist--move-subtree-to)
                   (lambda (&rest args)
                     (cl-incf moves)
                     (apply move args))))

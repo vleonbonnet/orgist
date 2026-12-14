@@ -1176,18 +1176,20 @@ and, with ANCHOR-P, when it accepts their ID."
 ELEMENT-TYPE is `item' or `section'.  A task stays above the
 sections (see `orgist--order-rank').  Among its own type the subtree
 moves only when a sibling's key sorts it elsewhere; done tasks and
-headings that are not elements never cause a move.  A KEY that is nil or invalid sorts after every sibling
-of its type.  With ANCHOR-P, only the siblings whose ID it accepts
-count among those of its type.  Returns non-nil if the subtree moved."
+headings that are not elements never cause a move.  A KEY that is nil
+or invalid sorts after every sibling of its type.  With ANCHOR-P,
+only the siblings whose ID it accepts count among those of its type.
+Returns non-nil if the subtree moved; point is then on it."
   (org-back-to-heading t)
   (let* ((start (point))
          (heading (org-get-heading t t t t))
          (section (eq element-type 'section))
          (key (and (orgist-order-key-valid-p key) key))
+         (siblings (vconcat (orgist--order-siblings)))
          (self-index nil)
          (ranks nil))
     (let ((index 0))
-      (dolist (pos (orgist--order-siblings))
+      (dolist (pos (append siblings nil))
         (if (= pos start)
             (setq self-index index)
           (push (save-excursion
@@ -1211,8 +1213,15 @@ count among those of its type.  Returns non-nil if the subtree moved."
       (orgist-log 'debug "Positioning %s '%s' at point %d (order=%s)"
                   (symbol-name element-type) heading start key)
       (when (and self-index target (/= target self-index))
-        (dotimes (_ (abs (- target self-index)))
-          (orgist--move-subtree (if (< target self-index) 'up 'down)))
+        ;; SIBLINGS still holds the subtree itself, at SELF-INDEX: going
+        ;; up it lands before the sibling now at TARGET, going down after
+        ;; the subtree of the one at TARGET.
+        (orgist--move-subtree-to
+         (if (< target self-index)
+             (aref siblings target)
+           (save-excursion
+             (goto-char (aref siblings target))
+             (orgist--subtree-end))))
         (orgist-log 'debug "Positioned '%s': %d -> %d" heading start (point))
         t))))
 
@@ -3820,9 +3829,11 @@ Returns non-nil if reparenting occurred."
       t)))
 
 (defun orgist-insert-element (element)
-  "Create a new org-mode heading for a Todoist ELEMENT at point.
-Only creates the heading structure and sets the ID property.
-Content is filled in by `orgist-update-element'."
+  "Create a new org-mode heading for a Todoist ELEMENT under the parent at point.
+The heading goes last among the parent's children, or at the end of
+the file when point is on the file's drawer.  Only creates the
+heading structure and sets the ID property; content is filled in by
+`orgist-update-element'."
   (let* ((project-id (alist-get 'project_id element))
          (section-id (alist-get 'section_id element))
          (parent-id (alist-get 'parent_id element))
@@ -3831,12 +3842,13 @@ Content is filled in by `orgist-update-element'."
     (orgist-log 'debug "Inserting element %s under %s (target level %s)"
                 (orgist--id-label id (or (alist-get 'content element) (alist-get 'name element)))
                 (or parent-id section-id project-id) level)
-    (org-insert-heading-respect-content)
-    (insert "placeholder")
-    (let ((current-level (org-current-level)))
-      (when (and level (> level current-level))
-        (dotimes (_ (- level current-level))
-          (org-demote-subtree))))
+    ;; After the parent's subtree, by text: `org-insert-heading' reads
+    ;; the visible outline and fails under a folded parent.
+    (goto-char (if (org-at-heading-p) (orgist--subtree-end) (point-max)))
+    (unless (bolp)
+      (insert "\n"))
+    (insert (make-string (or level 1) ?*) " placeholder\n")
+    (forward-line -1)
     (orgist--set-element-id id)
     (orgist-id-cache-put id)))
 
@@ -5162,22 +5174,42 @@ current: pulls and scans refresh it first (see
               (remhash element-id orgist-id-cache)
               nil))))))
 
-(defun orgist--move-subtree (direction)
-  "Move the subtree at point one sibling in DIRECTION (`up' or `down').
-`org-move-subtree-up'/`down' take both subtree boundaries from the
-org-element cache; a stale cached end (see `orgist--subtree-end')
-makes them cut the wrong region, which splits or duplicates
-headings.  Validate the cache for this subtree and for the sibling
-it will jump over before moving."
-  (orgist--subtree-end)
-  (save-excursion
-    (when (if (eq direction 'down)
-              (org-get-next-sibling)
-            (org-get-previous-sibling))
-      (orgist--subtree-end)))
-  (if (eq direction 'down)
-      (org-move-subtree-down)
-    (org-move-subtree-up)))
+(defun orgist--move-subtree-to (target)
+  "Move the subtree at point to TARGET; return the subtree's new start.
+TARGET is the start of a heading, before which the subtree goes, or
+the end of a subtree, after which it goes.  The move works on the
+text, folded or not: `org-move-subtree-down' and its kin read the
+visible outline, and in a folded buffer they cut the wrong text or
+stop at a folded heading (seen 2026-12-13).  The bounds come from
+`orgist--subtree-end', which checks the org-element cache.  A folded
+subtree stays folded, and Org's markers in it move with it."
+  (org-back-to-heading t)
+  (let* ((beg (point))
+         (end (orgist--subtree-end))
+         (folded (save-excursion (outline-end-of-heading) (org-invisible-p)))
+         (text (buffer-substring beg end))
+         (target (copy-marker target)))
+    (unless (string-suffix-p "\n" text)
+      (setq text (concat text "\n")))
+    (org-save-markers-in-region beg end)
+    (delete-region beg end)
+    (when (eq org-fold-core-style 'overlays)
+      (org-remove-empty-overlays-at beg))
+    (unless (= beg (point-min))
+      (org-fold-region (1- beg) beg nil 'outline))
+    (goto-char target)
+    (set-marker target nil)
+    (unless (bolp)
+      (insert "\n"))
+    (let ((start (point)))
+      (insert-before-markers text)
+      (org-reinstall-markers-in-region start)
+      (unless (= start (point-min))
+        (org-fold-region (1- start) start nil 'outline))
+      (goto-char start)
+      (when folded
+        (org-fold-subtree t))
+      start)))
 
 (defun orgist-get-project-buffer (project-id)
   "Get the buffer for a Todoist project ID.
