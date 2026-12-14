@@ -112,5 +112,51 @@ happens elsewhere, so the marker stays on C — stale."
         (should-not (orgist-find-element-by-id "IDZ"))
         (should (= scans 0))))))
 
+(ert-deftest orgist-id-cache/pull-finds-a-heading-yanked-back ()
+  "A heading cut while the cache was built, then yanked back, is updated, not duplicated.
+The cache then lacks it, and the file is as it was, so no scan sees
+the change; the pull used to insert the task a second time (found
+2026-12-13 by test-order-sync.el)."
+  (let* ((dir (file-name-as-directory (make-temp-file "orgist-cache-" t)))
+         (file (expand-file-name "Proj.org" dir))
+         (orgist-base-dir dir)
+         (orgist-snapshot-file (expand-file-name "snapshots.el" dir))
+         (orgist-log-file nil)
+         (orgist-history nil)
+         (orgist-snapshots (make-hash-table :test 'equal))
+         (orgist-reminders nil)
+         (orgist-sync-comments nil)
+         (orgist-sync-attachments nil)
+         (orgist-enable-write-back t)
+         (orgist-project-buffer-cache nil))
+    (with-temp-file file
+      (insert ":PROPERTIES:\n:ID:       PROJ1\n:TODOIST-PROJECT:\n:END:\n#+TITLE: Proj\n"
+              orgist-test--three-tasks))
+    (let ((buffer (find-file-noselect file)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (goto-char (point-min))
+            (let* ((beg (progn (re-search-forward "^\\* TODO B$") (line-beginning-position)))
+                   (end (progn (re-search-forward "^\\* TODO C$") (line-beginning-position)))
+                   (text (buffer-substring beg end)))
+              (delete-region beg end)
+              (orgist-build-id-cache)
+              (goto-char beg)
+              (insert text))
+            (should-not (gethash "IDB" orgist-id-cache))
+            (let ((orgist--batch-save-pending (make-hash-table :test 'eq)))
+              (orgist--apply-pull
+               nil nil
+               (list '((id . "IDB") (content . "B renamed") (description . "")
+                       (project_id . "PROJ1") (section_id . nil) (parent_id . nil)
+                       (checked . :json-false) (priority . 1) (labels . [])
+                       (child_order . 1) (order_key . "a1")
+                       (added_at . "2026-01-01T10:00:00Z")))))
+            (should (= 1 (how-many "^:ID: +IDB$" (point-min) (point-max))))
+            (should (string-match-p "^\\* TODO B renamed$" (buffer-string))))
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer)
+        (delete-directory dir t)))))
+
 (provide 'test-id-cache)
 ;;; test-id-cache.el ends here

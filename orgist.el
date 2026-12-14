@@ -319,6 +319,9 @@ Each value is an alist with keys `full_name', `email'.")
 (defvar-local orgist-id-cache nil
   "Buffer-local hash table mapping element IDs to markers.")
 
+(defvar-local orgist--id-cache-tick nil
+  "The buffer's `buffer-chars-modified-tick' when its ID cache was built.")
+
 (defvar orgist-snapshots nil
   "Hash table mapping element IDs to their last-synced state.
 Each value is a plist with keys :content, :checked, :priority,
@@ -2888,6 +2891,9 @@ the buffers are rolled back and the error is signaled again, so the
 caller neither saves nor advances the sync token.  A pull with
 nothing to apply cannot change the buffers and returns at once."
   (unless (and (seq-empty-p projects) (seq-empty-p sections) (seq-empty-p items))
+    (dolist (buffer (orgist--project-buffers))
+      (with-current-buffer buffer
+        (orgist--refresh-id-cache)))
     (let ((states (orgist--buffer-states))
           (orgist--cycle-removals (make-hash-table :test 'equal))
           (orgist--cycle-removed-files nil)
@@ -5051,7 +5057,20 @@ at their position, preventing stale references after body edits."
         (save-excursion
           (org-back-to-heading-or-point-min t)
           (unless (orgist--in-archived-subtree-p)
-            (puthash id (copy-marker (point) t) orgist-id-cache)))))))
+            (puthash id (copy-marker (point) t) orgist-id-cache))))))
+  (setq orgist--id-cache-tick (buffer-chars-modified-tick)))
+
+(defun orgist--refresh-id-cache ()
+  "Rebuild the current buffer's ID cache when the text changed since its build.
+A lookup takes an ID the cache lacks for one the buffer lacks (see
+`orgist-find-element-by-id').  A heading cut while the cache was
+built, then yanked back, is in the buffer but not in the cache: a
+pull would create it a second time.  Call before a pull or a scan
+relies on the cache; during one, orgist keeps the cache up to date
+with its own edits."
+  (unless (and orgist-id-cache
+               (eql orgist--id-cache-tick (buffer-chars-modified-tick)))
+    (orgist-build-id-cache)))
 
 (defun orgist-rebuild-subtree-cache ()
   "Update ID cache for just the subtree at point.
@@ -5111,7 +5130,9 @@ element is known to live here: returning nil instead makes the
 pull path insert a second copy of the heading (seen 2026-09-12).
 Only a stale entry triggers the scan — an ID absent from the cache
 is simply not in this buffer, and the presence check calls this for
-every snapshot ID in every file."
+every snapshot ID in every file.  That holds while the cache is
+current: pulls and scans refresh it first (see
+`orgist--refresh-id-cache')."
   (unless orgist-id-cache
     (orgist-build-id-cache))
   (when-let* ((marker (gethash element-id orgist-id-cache)))
@@ -7656,7 +7677,7 @@ and every other element and file is still processed."
       (unless (assoc file due-files)
         (let ((buf (find-file-noselect file)))
           (with-current-buffer buf
-            (unless orgist-id-cache (orgist-build-id-cache))
+            (orgist--refresh-id-cache)
             (maphash
              (lambda (id _snapshot)
                (condition-case err
