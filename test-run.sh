@@ -104,7 +104,7 @@ run_ert() {
                 test-description-subtree.el test-archived-subtree.el \
                 test-log-notes.el test-repeat-log.el \
                 test-safety.el test-quiet-pull.el \
-                test-safety-orgist.el test-seams.el; do
+                test-safety-orgist.el test-seams.el test-write-back-serial.el; do
         echo "Running ERT suite $file..."
         if ! timeout "$PROJECT_TIMEOUT" "$EMACS" --batch \
              --chdir "$SCRIPT_DIR" -L "$SCRIPT_DIR" \

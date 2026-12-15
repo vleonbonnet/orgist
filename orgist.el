@@ -372,6 +372,19 @@ Used by `maybe-enable-orgist' when re-enabling after a buffer revert.")
 Used to prevent cascading write-back triggers when saving
 multiple orgist buffers before a diff scan.")
 
+(defvar orgist--write-back-running nil
+  "Non-nil while a write-back runs, from its scan to its last save.
+A write-back waits for Todoist in `accept-process-output', which runs
+timers and process filters, so a save's queued write-back, an
+auto-pull or a server request can start meanwhile.  A second
+write-back there diffs against snapshots the first has not advanced
+yet, and sends the same commands again.  See
+`orgist--call-with-write-back-lock'.")
+
+(defvar orgist--write-back-requested nil
+  "Non-nil when a write-back was asked for while one ran.
+The running write-back queues a new one when it ends.")
+
 (defvar orgist--log-buffer nil
   "When non-nil, a list accumulator for deferred log writes.")
 
@@ -681,6 +694,9 @@ the changes permanently.  The user pushes them via a save or
 \\[orgist]; pulls resume once clean."
   (when (and orgist-bearer-token
              (not orgist-sync-mutex)
+             ;; Its edits are not in the snapshots yet; the scan below
+             ;; would also bind temporary IDs while it sends.
+             (not orgist--write-back-running)
              orgist-auto-pull-interval)
     (let ((pending (condition-case err
                        (orgist--pending-local-changes)
@@ -1496,6 +1512,25 @@ finish before orgist displays its output."
       ;; Active sync — skip, but inform the user.
       (orgist-log 'debug "Write-back skipped: sync in progress")))))
 
+(defun orgist--call-with-write-back-lock (function)
+  "Call FUNCTION as the only running write-back and return its value.
+When a write-back already runs, return `deferred' without calling
+FUNCTION, and queue a new write-back for when the running one ends:
+the request is neither sent twice nor lost.  The new write-back
+diffs against the snapshots the running one advanced."
+  (if orgist--write-back-running
+      (progn
+        (setq orgist--write-back-requested t)
+        (orgist-log 'debug "Write-back deferred: another write-back is running")
+        'deferred)
+    (setq orgist--write-back-running t)
+    (unwind-protect
+        (funcall function)
+      (setq orgist--write-back-running nil)
+      (when orgist--write-back-requested
+        (setq orgist--write-back-requested nil)
+        (run-with-timer 0 nil #'orgist--deferred-write-back)))))
+
 (defun orgist--deferred-write-back ()
   "Run write-back unless a sync is in progress.
 Called from a zero-delay timer so it executes after the current
@@ -1535,12 +1570,18 @@ after a revert, skips the initial sync to avoid redundant API calls."
           ;; Detect and (dry-run) write back local changes before pulling.
           ;; In 'ask mode, write-back shows a confirmation buffer and
           ;; defers the pull to a continuation callback.
-          (if (and orgist-enable-write-back
-                   (eq (orgist-write-back #'orgist-pull) 'pending))
-              ;; Confirmation buffer is waiting for user — pull will
-              ;; happen via the continuation passed above.
-              (orgist-log 'debug "Awaiting write-back confirmation before sync")
-            (orgist-pull)))
+          (pcase (and orgist-enable-write-back
+                      (orgist-write-back #'orgist-pull))
+            ;; Confirmation buffer is waiting for user — pull will
+            ;; happen via the continuation passed above.
+            ('pending
+             (orgist-log 'debug "Awaiting write-back confirmation before sync"))
+            ;; A pull now would apply Todoist over the edits that
+            ;; write-back is still sending.
+            ('deferred
+             (setq orgist-sync-mutex nil)
+             (orgist-log 'info "Sync skipped: a write-back is running; it pushes again when done, and auto-pull pulls"))
+            (_ (orgist-pull))))
       (orgist--flush-log-buffer))))
 
 (defcustom orgist-async-chunk-size 30
@@ -6845,7 +6886,7 @@ missing on either side, and opens the write-back review, where any
 difference between the files and Todoist is a pending change.  The
 snapshots before and after are recorded in the history."
   (interactive)
-  (when orgist-sync-mutex
+  (when (or orgist-sync-mutex orgist--write-back-running)
     (user-error "Orgist: a sync is running; try again when it ends"))
   (orgist--start-rebuild))
 
@@ -7006,7 +7047,7 @@ send the restored values, to undo it in Todoist too."
                                    c))
                            cycles)))
      (list (cdr (assoc (completing-read "Undo sync cycle: " choices nil t) choices)))))
-  (when orgist-sync-mutex
+  (when (or orgist-sync-mutex orgist--write-back-running)
     (user-error "Orgist: a sync is running; try again when it ends"))
   (when-let* ((unsaved (seq-filter #'buffer-modified-p (orgist--project-buffers))))
     (user-error "Orgist: save or revert %s first"
@@ -8446,7 +8487,9 @@ Todoist's authoritative next occurrence."
 (defun orgist-execute-write-back (commands)
   "Execute COMMANDS: dry-run log or send to API.
 After execution, update snapshots so the same changes are not
-detected again on the next write-back cycle."
+detected again on the next write-back cycle.  Callers run it under
+`orgist--call-with-write-back-lock', which also covers the scan that
+built COMMANDS."
   ;; Split attachment commands (REST API) from sync commands.
   (let ((sync-commands '())
         (attach-commands '())
@@ -9066,7 +9109,9 @@ and returns `pending' — execution continues asynchronously via callback.
 CONTINUATION, if non-nil, is a function called after the user confirms
 in the confirmation buffer.  It is only used in `ask' mode; cancelling
 aborts the entire sync cycle.  In other modes the function returns
-synchronously and the caller is responsible for continuing."
+synchronously and the caller is responsible for continuing.
+While another write-back runs, returns `deferred' and runs again once
+it ends (see `orgist--call-with-write-back-lock')."
   (interactive)
   (cond
    ((not orgist-enable-write-back)
@@ -9075,30 +9120,32 @@ synchronously and the caller is responsible for continuing."
    (orgist-read-only
     (orgist-log 'info "Read-only, skipping write-back"))
    (t
-    (orgist-load-snapshots)
-    (if (= (hash-table-count orgist-snapshots) 0)
-        (orgist-log 'debug "No snapshots found (first sync?), skipping write-back")
-      (let* ((detected (orgist-diff-all-elements))
-             (changes (orgist--settle-descriptions detected)))
-        (if (not changes)
-            (if detected
-                ;; Everything detected was settled from Todoist: the
-                ;; scanned files are verified.
-                (orgist--commit-pending-stamps)
-              (orgist-log 'debug "No local changes detected"))
-          (orgist-log 'debug "Detected %d local change(s)" (length changes))
-          (let ((commands (orgist-changes-to-commands changes)))
-            (if (not commands)
-                ;; Changes that generate no commands (suppressed
-                ;; fields, already-known notes) would re-detect on
-                ;; every scan; certify the scanned files so they
-                ;; don't stay due forever.
-                (orgist--commit-pending-stamps)
-              (if (or (eq orgist-enable-write-back t) noninteractive)
-                  (orgist-execute-write-back commands)
-                ;; 'ask mode — show confirmation buffer, return 'pending
-                (orgist-confirm-show changes commands continuation)
-                'pending)))))))))
+    (orgist--call-with-write-back-lock
+     (lambda ()
+       (orgist-load-snapshots)
+       (if (= (hash-table-count orgist-snapshots) 0)
+           (orgist-log 'debug "No snapshots found (first sync?), skipping write-back")
+         (let* ((detected (orgist-diff-all-elements))
+                (changes (orgist--settle-descriptions detected)))
+           (if (not changes)
+               (if detected
+                   ;; Everything detected was settled from Todoist: the
+                   ;; scanned files are verified.
+                   (orgist--commit-pending-stamps)
+                 (orgist-log 'debug "No local changes detected"))
+             (orgist-log 'debug "Detected %d local change(s)" (length changes))
+             (let ((commands (orgist-changes-to-commands changes)))
+               (if (not commands)
+                   ;; Changes that generate no commands (suppressed
+                   ;; fields, already-known notes) would re-detect on
+                   ;; every scan; certify the scanned files so they
+                   ;; don't stay due forever.
+                   (orgist--commit-pending-stamps)
+                 (if (or (eq orgist-enable-write-back t) noninteractive)
+                     (orgist-execute-write-back commands)
+                   ;; 'ask mode — show confirmation buffer, return 'pending
+                   (orgist-confirm-show changes commands continuation)
+                   'pending)))))))))))
 
 ;;; Comments & Activity sync
 

@@ -25,6 +25,7 @@
 
 ;; Forward declarations for orgist.el (avoids a circular require).
 (declare-function orgist-execute-write-back "orgist" (commands))
+(declare-function orgist--call-with-write-back-lock "orgist" (function))
 (declare-function orgist-changes-to-commands "orgist" (changes))
 (declare-function orgist-log "orgist" (level format-string &rest args))
 (declare-function orgist-find-element-by-id "orgist" (element-id))
@@ -401,7 +402,17 @@ all of them.  Items whose \"take Todoist's version\" box is ticked are
 not sent: their elements become Todoist's version in the files (see
 `orgist-confirm--take-remote').  A strict subset is regenerated for
 the changes still to send, and the verification stamps are dropped so
-the rest re-detects."
+the rest re-detects.
+While another write-back runs, nothing is sent and the sync cycle
+ends: the review opens again, with fresh changes, once it is done."
+  (when (eq 'deferred
+            (orgist--call-with-write-back-lock
+             (lambda () (orgist-confirm--execute-1 items total commands))))
+    (setq orgist-sync-mutex nil)
+    (user-error "Orgist: a write-back is running; the review opens again when it ends")))
+
+(defun orgist-confirm--execute-1 (items total commands)
+  "Do the work of `orgist-confirm--execute' with ITEMS, TOTAL and COMMANDS."
   (let* ((taken (seq-filter #'orgist-confirm--takes-remote-p items))
          (to-send (seq-remove #'orgist-confirm--takes-remote-p items))
          (changes (delq nil (mapcar (lambda (i) (plist-get i :data)) to-send))))
