@@ -712,5 +712,22 @@ A registered one stays, and so does one of another Emacs still running."
                                   (file-name-nondirectory (directory-file-name new))))
           (should (equal orgist--subprocess-run-dirs (list new registered))))))))
 
+(ert-deftest orgist-seams/run-of-a-running-emacs-is-no-leftover ()
+  "The Emacs of a run is looked up on this machine, in a remote directory too."
+  (let ((default-directory "/elsewhere:/")
+        (file-name-handler-alist
+         (list (cons "\\`/elsewhere:"
+                     (lambda (operation &rest args)
+                       ;; It runs no such process.
+                       (unless (eq operation 'process-attributes)
+                         (let ((file-name-handler-alist nil))
+                           (apply operation args))))))))
+    (cl-letf* ((attributes (symbol-function 'process-attributes))
+               (pid (emacs-pid))
+               ((symbol-function 'emacs-pid) (lambda () (1+ pid))))
+      (should (alist-get 'comm (let ((default-directory temporary-file-directory))
+                                 (funcall attributes pid))))
+      (should-not (orgist--leftover-run-p (format "/tmp/orgist-run-%d-abc123" pid))))))
+
 (provide 'test-seams)
 ;;; test-seams.el ends here
