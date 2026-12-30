@@ -2060,7 +2060,10 @@ while that Emacs runs."
          (or (null pid)
              (= pid (emacs-pid))
              (not (string-match-p
-                   "emacs" (or (alist-get 'comm (process-attributes pid)) "")))))))
+                   "emacs"
+                   ;; In a remote `default-directory', its host would be asked.
+                   (let ((default-directory temporary-file-directory))
+                     (or (alist-get 'comm (process-attributes pid)) ""))))))))
 
 (defun orgist--make-run-directory (name)
   "Make and register a fresh directory for a run of subprocess NAME.
